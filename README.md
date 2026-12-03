@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/beprajwal/lore/main/scripts/install
   LORE_VERSION=v0.1.0 LORE_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
-`LORE_VERSION` accepts a version with or without the `v` prefix; omit it for latest. Ensure the install directory is in `PATH`. Unsupported platforms, missing checksums or mismatched downloads fail before replacing an existing installation. Archives are named `lore_VERSION_OS_ARCH.tar.gz`. Releases contain a standalone executable with embedded skills and command templates; no checkout, Go installation or Bun runtime is required. Use `lore install-agent` afterward to stage the appropriate agent assets. Release preparation in this repository does not itself publish a tag, GitHub assets or a tap entry.
+`LORE_VERSION` accepts a version with or without the `v` prefix; omit it for latest. Ensure the install directory is in `PATH`. Unsupported platforms, missing checksums or mismatched downloads fail before replacing an existing installation. Archives are named `lore_VERSION_OS_ARCH.tar.gz`. Releases contain a standalone executable with embedded skills and command templates; no checkout, Go installation or Bun runtime is required. Use `lore install-agent` afterward to stage the appropriate agent assets.
 
 See [the release process](docs/releases.md) for version/changelog PRs, build verification, tap credentials and recovery.
 

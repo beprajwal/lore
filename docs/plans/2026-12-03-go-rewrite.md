@@ -12,6 +12,6 @@ Architecture: module github.com/beprajwal/lore. internal/lore contains explicit 
 - [x] Run independent spec and code review; resolve findings.
 - [x] Verify Go tests, race detector, vet, build, cross-language fixtures and native binary workflow.
 - [x] Remove obsolete TypeScript/Bun source, tests and dependencies after parity passes.
-- [ ] Commit and integrate the verified rewrite in the local Lore repository. Preserve the existing remote.
+- [x] Commit and integrate the verified rewrite in the local Lore repository. Preserve the existing remote.
 
 Every worker writes focused failing tests before implementation, owns disjoint files, and uses the shared contracts in internal/lore/types.go. Meaningful behavior takes priority over matching old internal implementation details. API: NewKnowledgeStore(home) *KnowledgeStore; Init, Publish, List, History, Context, SetSourceAvailability return errors. NewRuntime(home) (*Runtime,error); Enqueue, Jobs, Status, Retry, Close plus ProcessOnce(ctx), Poll(ctx), Run(ctx). ResolveSource(ctx,input,config), ExtractRecords(ctx,request,source,config,existing), RunJSONCommand(ctx,argv,input,timeout,output). ValidationError distinguishes semantic rejection from IO failure. Context budget defaults to 2000 for zero-valued options. Records nil means automatic extraction; pointer to empty slice means source-only publication.
