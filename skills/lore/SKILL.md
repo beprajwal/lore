@@ -5,7 +5,7 @@ description: Retrieve source-backed project context and decision history, or cap
 
 # Lore
 
-Run the local CLI with `$LORE_BIN` when set; otherwise use this installed launcher: @LORE_BIN@. In a source checkout, use `bun run /absolute/path/to/lore/src/cli.ts`. Lore stores data under `$LORE_HOME` or `~/lore`; use `--home` for isolated work.
+Run the local CLI with `$LORE_BIN` when set; otherwise use this installed launcher: @LORE_BIN@. In a source checkout, run `make build` and use `/absolute/path/to/lore/bin/lore`. The standalone executable includes `read-harness` and `extract-ollama`; no Bun runtime is required. Lore stores data under `$LORE_HOME` or `~/lore`; use `--home` for isolated work.
 
 Resolve the workspace from the user's request or established project configuration. Do not silently mix workspaces. Project is an optional narrower scope, never a substitute for workspace.
 

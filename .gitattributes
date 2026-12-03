@@ -1,0 +1,2 @@
+# Preserve the Bun producer's exact Markdown bytes in compatibility fixtures.
+testdata/bun-*/** -whitespace

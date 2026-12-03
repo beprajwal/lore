@@ -1,5 +1,7 @@
 # Lore Implementation Plan
 
+Historical plan for the Bun prototype. The native Go implementation supersedes it; see [Go rewrite](2026-12-03-go-rewrite.md) and the current README for setup and contracts.
+
 > **For agentic workers:** Use subagent-driven-development with independently owned files, test-first implementation, and spec and quality reviews.
 
 **Goal:** Deliver a standalone local Lore CLI and daemon that durably captures source evidence, maintains an OKF knowledge bundle and decision history, and provides cited context to coding agents.

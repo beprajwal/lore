@@ -1,17 +1,43 @@
 # Lore
 
-Lore is a local knowledge and decision history store for people and coding agents. Capture meeting notes, exported conversations, documents, or coding sessions; retrieve scoped context with source quotes and decision lineage. Lore runs independently of Harness. Harness can supply session text through an optional reader executable.
+Lore is a local knowledge and decision history store for people and coding agents. Capture meeting notes, exported conversations, documents, or coding sessions; retrieve scoped context with source quotes and decision lineage. Lore runs independently of [Harness](https://github.com/beprajwal/harness). Harness can supply session text through an optional reader executable.
 
 This implementation has a durable local queue, file/HTTP/note/session-reader ingestion, pluggable extraction, Markdown knowledge records and generated views, task context, and a polling worker. The HTTP reader captures raw response text; it does not authenticate to Slack/Google Docs or parse their application pages into reliable conversations. Private Slack, email and Google Docs access requires your own authorized reader/export; submitting a URL does not add credentials or install a connector. Records are unverified observations. An explicitly accepted decision and an unverified observation are compatible: acceptance is what a cited source said, not an independent guarantee.
 
-## Run locally
+## Install
 
-Requires Bun 1.3 or later. From this checkout:
+Release installation requires a published tagged GitHub release. Homebrew also requires the corresponding cask in the tap:
 
 ```sh
-bun install
-bun run src/cli.ts --help
-bun run src/cli.ts --home /tmp/lore-demo init --workspace demo
+brew install --cask beprajwal/tap/lore
+lore --version
+```
+
+For macOS or Linux on amd64/arm64, the shell installer selects the latest GitHub release, verifies the archive against its mandatory SHA256 entry in `checksums.txt`, and installs the native executable to `~/.local/bin` without sudo:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/beprajwal/lore/main/scripts/install.sh | sh
+```
+
+Select a release or destination through environment variables passed to the installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/beprajwal/lore/main/scripts/install.sh | \
+  LORE_VERSION=v0.1.0 LORE_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+`LORE_VERSION` accepts a version with or without the `v` prefix; omit it for latest. Ensure the install directory is in `PATH`. Unsupported platforms, missing checksums or mismatched downloads fail before replacing an existing installation. Archives are named `lore_VERSION_OS_ARCH.tar.gz`. Releases contain a standalone executable with embedded skills and command templates; no checkout, Go installation or Bun runtime is required. Use `lore install-agent` afterward to stage the appropriate agent assets. Release preparation in this repository does not itself publish a tag, GitHub assets or a tap entry.
+
+See [the release process](docs/releases.md) for version/changelog PRs, build verification, tap credentials and recovery.
+
+## Run locally
+
+Build with [Go 1.27.4](https://go.dev/dl/) (the latest stable release used for this rewrite). The resulting executable includes the agent assets and built-in adapter subcommands; running it requires no Go or Bun installation. From this checkout:
+
+```sh
+make build
+./bin/lore --help
+./bin/lore --home /tmp/lore-demo init --workspace demo
 ```
 
 `LORE_HOME` sets the data root (default `~/lore`); `--home` overrides it. Names used for workspaces/projects must be safe single path components. Keep the home private: records contain evidence excerpts, source identifiers, and queue input. No network service is exposed by Lore.
@@ -19,7 +45,7 @@ bun run src/cli.ts --home /tmp/lore-demo init --workspace demo
 A direct note can carry manually reviewed records without an extractor:
 
 ```sh
-bun run src/cli.ts --home /tmp/lore-demo record --stdin <<'JSON'
+./bin/lore --home /tmp/lore-demo record --stdin <<'JSON'
 {
   "workspace":"demo",
   "project":"api",
@@ -40,11 +66,15 @@ bun run src/cli.ts --home /tmp/lore-demo record --stdin <<'JSON'
   }]
 }
 JSON
-bun run src/cli.ts --home /tmp/lore-demo process
-bun run src/cli.ts --home /tmp/lore-demo context --workspace demo --project api --task storage --budget 2000
+./bin/lore --home /tmp/lore-demo process
+./bin/lore --home /tmp/lore-demo context --workspace demo --project api --task storage --budget 2000
 ```
 
 `record --stdin` requires nonempty `records`. `capture --stdin` accepts the same JSON CaptureRequest with optional records; `capture <url-or-file> --workspace demo` queues extraction. New submissions return a **pending job receipt**, never a publication claim. Identical duplicate submissions return the existing job and its actual state (including done/failed); use `retry` for a failed existing job. `process` attempts queued work once. `status` exposes the backlog and failures; fix the cause and `retry <job-id>` to requeue a failure. The daemon resumes durable work after restarts. Failed private-source access is not learned knowledge.
+
+## Migrating from the Bun prototype
+
+Build the Go binary, then replace old Bun/TypeScript argv entries in `<LORE_HOME>/config.json`: use `["/absolute/path/to/lore","extract-ollama"]` for extraction and `["/absolute/path/to/lore","read-harness"]` for Harness sessions. Re-run `install-agent` into a staging destination to refresh agent assets and binary paths. Keep a backup of the existing Lore home before switching runtimes. Compatibility tests cover reading the Bun v0.1 Markdown bundle, preserving record IDs/lifecycle/additional evidence, and resuming a pending job from its SQLite queue; opening the queue adds Go runtime metadata as needed. Stop the old worker before switching and review your own data/configuration before relying on this fixture-tested compatibility. The Go CLI preserves the structured capture/record and context/history JSON contracts.
 
 ## Extraction and readers
 
@@ -53,8 +83,8 @@ Configure `<LORE_HOME>/config.json` with explicit argv arrays; programs are spaw
 ```json
 {
   "extractor": [
-    "/absolute/path/to/bun",
-    "/absolute/path/to/lore/adapters/ollama-extractor.ts"
+    "/absolute/path/to/lore",
+    "extract-ollama"
   ],
   "commandTimeoutMs": 30000,
   "pollIntervalMs": 60000,
@@ -78,8 +108,8 @@ The optional Harness adapter reads a session via the public executable:
     "kind": "session",
     "resource": "harness://session/sess_example",
     "reader": [
-      "/absolute/path/to/bun",
-      "/absolute/path/to/lore/adapters/harness-reader.ts"
+      "/absolute/path/to/lore",
+      "read-harness"
     ]
   }
 }
@@ -121,11 +151,11 @@ Version 0.1 does not implement automatic partial-scope replacement: split decisi
 Install to an explicit staging directory first:
 
 ```sh
-bun run src/cli.ts install-agent --agent claude --dest /tmp/lore-claude
+./bin/lore install-agent --agent claude --dest /tmp/lore-claude
 /tmp/lore-claude/bin/lore --help
 ```
 
-The installer requires a destination outside its checkout/runtime and rejects existing symlinks in paths it writes. It writes only the selected destination. It copies the runtime, adapters and assets into `lib/lore`, creates `bin/lore`, and installs a portable `skills/lore/SKILL.md`. The launcher pins the current Bun executable and the copied runtime; moving/deleting that Bun installation requires reinstalling. Re-running the installer refreshes Lore-owned files; use a dedicated destination or inspect staged output before merging into an existing agent home. `LORE_BIN` lets agents override the launcher.
+The installer rejects existing symlinks in paths it writes and refuses to overwrite the currently running executable. It writes only the selected destination. It copies its own standalone executable to `bin/lore` and installs the embedded portable `skills/lore/SKILL.md` and native templates. Executable replacement uses a temporary file and rename; installed agents do not depend on the original checkout. Re-running the installer refreshes Lore-owned files; use a dedicated destination or inspect staged output before merging into an existing agent home. `LORE_BIN` lets agents override the launcher.
 
 | Agent    | Native mapping                                                          |
 | -------- | ----------------------------------------------------------------------- |
@@ -139,9 +169,9 @@ Each mapping covers context, remember, capture and history. Prompt files instruc
 ## Development
 
 ```sh
-bun test
-bun run check
-bun run build
+make test
+make check
+make build
 ```
 
 CLI tests use isolated temporary homes and subprocesses. The skill was reviewed against proposal/acceptance and unavailable-source/backlog scenarios: a suggestion remains proposed, enqueue reports pending, failed access remains visible, and stale source access is disclosed. Core validation and runtime tests check these invariants beyond prompt wording.

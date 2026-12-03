@@ -1,0 +1,63 @@
+version: 2
+project_name: lore
+
+builds:
+  - id: lore
+    main: ./cmd/lore
+    binary: lore
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/beprajwal/lore/internal/cli.Version={{ .Version }}
+
+archives:
+  - id: lore
+    ids:
+      - lore
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Version }}-snapshot"
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: beprajwal
+    name: lore
+  use_existing_draft: true
+  mode: keep-existing
+
+homebrew_casks:
+  - name: lore
+    ids:
+      - lore
+    binaries:
+      - lore
+    homepage: https://github.com/beprajwal/lore
+    description: Local source-backed knowledge and decision history for people and coding agents
+    # A missing cross-repository credential must not block GitHub release assets.
+    skip_upload: '{{ if .Env.HOMEBREW_TAP_TOKEN }}false{{ else }}true{{ end }}'
+    repository:
+      owner: beprajwal
+      name: homebrew-tap
+      token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'
