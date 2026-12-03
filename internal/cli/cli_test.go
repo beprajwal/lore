@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func invoke(t *testing.T, home string, args []string, input string) (int, string, string) {
@@ -94,7 +96,7 @@ func TestHelpHasNoStateSideEffects(t *testing.T) {
 	}
 }
 func TestInstallerGuardsAndNativeAssets(t *testing.T) {
-	for _, agent := range []string{"claude", "codex", "opencode", "pi"} {
+	for _, agent := range []string{"claude", "codex", "opencode", "pi", "antigravity"} {
 		t.Run(agent, func(t *testing.T) {
 			dest := filepath.Join(t.TempDir(), "agent")
 			result, err := InstallAgent(agent, dest)
@@ -122,6 +124,8 @@ func TestInstallerGuardsAndNativeAssets(t *testing.T) {
 				native = "commands/lore-context.md"
 			case "pi":
 				native = "prompts/lore-context.md"
+			case "antigravity":
+				native = "skills/lore-context/SKILL.md"
 			}
 			if native != "" {
 				if _, e := os.Stat(filepath.Join(dest, native)); e != nil {
@@ -139,6 +143,66 @@ func TestInstallerGuardsAndNativeAssets(t *testing.T) {
 	}
 	if _, e := InstallAgent("claude", dest); e == nil {
 		t.Fatal("followed symlink")
+	}
+}
+
+func TestAntigravityCommandSkills(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "agent's config")
+	result, err := InstallAgent("antigravity", dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Mapping != "/lore-context" || len(result.Commands) != 4 {
+		t.Fatalf("wrong mapping: %+v", result)
+	}
+	for i, name := range []string{"context", "remember", "capture", "history"} {
+		want := filepath.Join(dest, "skills", "lore-"+name, "SKILL.md")
+		if result.Commands[i] != want {
+			t.Fatalf("wrong command path: %s", result.Commands[i])
+		}
+		data, err := os.ReadFile(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.SplitN(string(data), "---\n", 3)
+		if len(parts) != 3 || parts[0] != "" {
+			t.Fatalf("invalid frontmatter: %s", data)
+		}
+		var meta map[string]string
+		if err := yaml.Unmarshal([]byte(parts[1]), &meta); err != nil {
+			t.Fatal(err)
+		}
+		if meta["name"] != "lore-"+name || meta["description"] == "" {
+			t.Fatalf("invalid skill metadata: %+v", meta)
+		}
+		if !strings.Contains(parts[2], "../lore/SKILL.md") || !strings.Contains(parts[2], shellQuote(result.Launcher)) || strings.Contains(parts[2], "@LORE_BIN@") || strings.Contains(parts[2], "$ARGUMENTS") {
+			t.Fatalf("skill not standalone/native: %s", data)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(want), "..", "lore", "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remember, _ := os.ReadFile(result.Commands[1])
+	if !strings.Contains(string(remember), "explicit acceptance evidence") || !strings.Contains(string(remember), "pending job") {
+		t.Fatal("remember lost decision/queue rules")
+	}
+	if _, err := os.Stat(filepath.Join(dest, "workflows")); !os.IsNotExist(err) {
+		t.Fatal("legacy workflows installed")
+	}
+
+	blocked := t.TempDir()
+	external := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(blocked, "skills"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(blocked, "skills", "lore-capture")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallAgent("antigravity", blocked); err == nil {
+		t.Fatal("symlink accepted")
+	}
+	if _, err := os.Stat(filepath.Join(blocked, "bin", "lore")); !os.IsNotExist(err) {
+		t.Fatal("wrote binary before checking command paths")
 	}
 }
 
@@ -207,6 +271,11 @@ func TestStandaloneBinaryRelocation(t *testing.T) {
 	if output, err := install.CombinedOutput(); err != nil {
 		t.Fatal(string(output), err)
 	}
+	antigravityDest := filepath.Join(t.TempDir(), ".agents")
+	agInstall := exec.Command(binary, "install-agent", "--agent", "antigravity", "--dest", antigravityDest)
+	if output, err := agInstall.CombinedOutput(); err != nil {
+		t.Fatal(string(output), err)
+	}
 	if err := os.Remove(binary); err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +283,10 @@ func TestStandaloneBinaryRelocation(t *testing.T) {
 	check := exec.Command(installed, "--help")
 	check.Dir = unrelated
 	if output, err := check.CombinedOutput(); err != nil {
+		t.Fatal(string(output), err)
+	}
+	agCheck := exec.Command(filepath.Join(antigravityDest, "bin", "lore"), "--version")
+	if output, err := agCheck.CombinedOutput(); err != nil || strings.TrimSpace(string(output)) != "lore 1.2.3-test" {
 		t.Fatal(string(output), err)
 	}
 	// A self-install must fail before touching the executable currently in use.

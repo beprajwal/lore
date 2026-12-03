@@ -34,7 +34,7 @@ history <id> --workspace <name> [--json]
 validate --workspace <name>           Check the OKF producer profile
 status | process | daemon [--once] | retry <id>
 service print                        Print launchd plist; does not install
-install-agent --agent claude|codex|opencode|pi --dest <directory>
+install-agent --agent claude|codex|opencode|pi|antigravity --dest <directory>
 read-harness                         JSON reader protocol on stdin
 extract-ollama                       JSON extractor protocol on stdin
 

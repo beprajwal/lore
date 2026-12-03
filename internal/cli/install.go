@@ -82,8 +82,8 @@ func atomicFile(target string, mode os.FileMode, write func(io.Writer) error) er
 // InstallAgent stages a standalone executable and embedded assets in an explicit root.
 func InstallAgent(agent, destination string) (InstallResult, error) {
 	result := InstallResult{Agent: agent, Commands: []string{}}
-	if agent != "claude" && agent != "codex" && agent != "opencode" && agent != "pi" {
-		return result, fmt.Errorf("--agent must be claude, codex, opencode, or pi")
+	if agent != "claude" && agent != "codex" && agent != "opencode" && agent != "pi" && agent != "antigravity" {
+		return result, fmt.Errorf("--agent must be claude, codex, opencode, pi, or antigravity")
 	}
 	if strings.TrimSpace(destination) == "" {
 		return result, fmt.Errorf("--dest is required")
@@ -114,6 +114,8 @@ func InstallAgent(agent, destination string) (InstallResult, error) {
 			native = filepath.Join("commands", "lore-"+name+".md")
 		case "pi":
 			native = filepath.Join("prompts", "lore-"+name+".md")
+		case "antigravity":
+			native = filepath.Join("skills", "lore-"+name, "SKILL.md")
 		}
 		if native != "" {
 			result.Commands = append(result.Commands, filepath.Join(dest, native))
@@ -141,19 +143,28 @@ func InstallAgent(agent, destination string) (InstallResult, error) {
 	if err = atomicFile(result.Launcher, 0755, func(w io.Writer) error { _, e := io.Copy(w, input); return e }); err != nil {
 		return result, err
 	}
-	writeAsset := func(asset, target string) error {
+	writeAsset := func(asset, target, skillName string) error {
 		data, e := loreassets.Files.ReadFile(asset)
 		if e != nil {
 			return e
 		}
 		rendered := strings.ReplaceAll(string(data), "@LORE_BIN@", shellQuote(result.Launcher))
+		if skillName != "" {
+			rendered = strings.Replace(rendered, "---\n", "---\nname: "+skillName+"\n", 1)
+			rendered = strings.Replace(rendered, "Use the Lore skill.", "Read and follow the [shared Lore skill](../lore/SKILL.md).", 1)
+			rendered = strings.Replace(rendered, "Arguments: $ARGUMENTS", "Arguments: Use the details supplied with this skill invocation or the current conversation.", 1)
+		}
 		return atomicFile(target, 0644, func(w io.Writer) error { _, e := io.WriteString(w, rendered); return e })
 	}
-	if err = writeAsset("skills/lore/SKILL.md", result.Skill); err != nil {
+	if err = writeAsset("skills/lore/SKILL.md", result.Skill, ""); err != nil {
 		return result, err
 	}
 	for i, target := range result.Commands {
-		if err = writeAsset("commands/lore/"+names[i]+".md", target); err != nil {
+		skillName := ""
+		if agent == "antigravity" {
+			skillName = "lore-" + names[i]
+		}
+		if err = writeAsset("commands/lore/"+names[i]+".md", target, skillName); err != nil {
 			return result, err
 		}
 	}

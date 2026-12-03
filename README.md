@@ -163,8 +163,26 @@ The installer rejects existing symlinks in paths it writes and refuses to overwr
 | OpenCode | Flat `commands/lore-*.md`, e.g. `/lore-context`                         |
 | Pi       | `prompts/lore-*.md`, e.g. `/lore-context` prompt template               |
 | Codex    | Portable `$lore` skill; no arbitrary slash-command registration assumed |
+| Antigravity | Named `skills/lore-*/SKILL.md` skills, e.g. `/lore-context`         |
 
 Each mapping covers context, remember, capture and history. Prompt files instruct the agent to run the CLI and preserve evidence/state; they do not add automatic hooks or grant access to external accounts. If your agent version uses a different config layout, merge the staged assets into its documented directories.
+
+Antigravity uses current-format skills for `/lore-context`, `/lore-remember`, `/lore-capture`, and `/lore-history`, alongside the shared `/lore` skill. Stage them first:
+
+```sh
+lore install-agent --agent antigravity --dest /tmp/lore-antigravity
+```
+
+For project discovery, install into the project's `.agents` directory; for all projects, use `~/.gemini/config`. `--dest` is that configuration root, so it receives `skills/` and `bin/` directly:
+
+```sh
+# Run from the project root after reviewing the staged files.
+lore install-agent --agent antigravity --dest "$PWD/.agents"
+# Or use the global configuration root instead.
+lore install-agent --agent antigravity --dest "$HOME/.gemini/config"
+```
+
+Supply workspace, task or source details with the slash command, such as `/lore-context workspace krane project api task storage`. The Antigravity CLI supports `/skills reload`; otherwise start a new conversation to refresh discovery. These paths and slash commands follow [Antigravity's current skill documentation](https://antigravity.google/docs/skills/); legacy workflow files are not installed.
 
 ## Development
 
