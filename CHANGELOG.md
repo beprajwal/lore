@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/beprajwal/lore/compare/v0.1.0...v0.2.0) (2026-12-03)
+
+
+### Features
+
+* add Antigravity slash commands ([c216de1](https://github.com/beprajwal/lore/commit/c216de1b284484f8b872da517ecdee1ac7032935))
+
 ## 0.1.0 (2026-12-03)
 
 
