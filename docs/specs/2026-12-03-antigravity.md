@@ -6,4 +6,4 @@ Install the standalone executable at `bin/lore`, shared guidance at `skills/lore
 
 Reuse canonical command assets at install time rather than maintain duplicate prompts. Existing agent outputs stay unchanged. Test all four skill manifests/bodies, shared references, installed executable independence and guard failures. Document slash invocation and reload instructions; actual Antigravity UI discovery remains outside automated validation.
 
-References: [current skills](https://antigravity.google/docs/skills/), [workflow migration](https://antigravity.google/docs/migration/workflows-to-skills/).
+References: [current skills](https://antigravity.google/docs/skills/).

@@ -1,7 +1,10 @@
 // Package lore implements local source-backed knowledge and durable capture.
 package lore
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type SourceInput struct {
 	Kind       string   `json:"kind" yaml:"kind"`
@@ -103,11 +106,34 @@ type WatchConfig struct {
 	Source    SourceInput `json:"source"`
 }
 type LoreConfig struct {
-	Extractor        []string      `json:"extractor,omitempty"`
-	Watches          []WatchConfig `json:"watches,omitempty"`
-	PollIntervalMs   int           `json:"pollIntervalMs,omitempty"`
-	CommandTimeoutMs int           `json:"commandTimeoutMs,omitempty"`
-	MaxAttempts      int           `json:"maxAttempts,omitempty"`
+	Extractor        []string          `json:"extractor,omitempty"`
+	Watches          []WatchConfig     `json:"watches,omitempty"`
+	PollIntervalMs   int               `json:"pollIntervalMs,omitempty"`
+	CommandTimeoutMs int               `json:"commandTimeoutMs,omitempty"`
+	MaxAttempts      int               `json:"maxAttempts,omitempty"`
+	Connectors       []ConnectorConfig `json:"connectors,omitempty"`
+}
+
+// DiscoveredSource contains provider metadata only; readers resolve its body later.
+type DiscoveredSource struct {
+	Key      string      `json:"key"`
+	Revision string      `json:"revision"`
+	Source   SourceInput `json:"source"`
+}
+
+// ConnectorConfig scopes discovery to explicitly selected sources in one workspace.
+type ConnectorConfig struct {
+	ID            string          `json:"id"`
+	Provider      string          `json:"provider"`
+	Workspace     string          `json:"workspace"`
+	Project       string          `json:"project,omitempty"`
+	Reader        []string        `json:"reader,omitempty"`
+	Discovery     []string        `json:"discovery,omitempty"`
+	Options       json.RawMessage `json:"options,omitempty"`
+	ReaderOptions json.RawMessage `json:"readerOptions,omitempty"`
+	MaxCaptures   int             `json:"maxCaptures,omitempty"`
+	Baseline      bool            `json:"baseline,omitempty"`
+	IntervalMs    int             `json:"intervalMs,omitempty"`
 }
 
 func (c LoreConfig) CommandTimeout() time.Duration {
@@ -151,9 +177,10 @@ type WatchStatus struct {
 	Availability string `json:"availability"`
 }
 type RuntimeStatus struct {
-	Home    string        `json:"home"`
-	Jobs    []JobCount    `json:"jobs"`
-	Watches []WatchStatus `json:"watches"`
+	Home       string            `json:"home"`
+	Jobs       []JobCount        `json:"jobs"`
+	Watches    []WatchStatus     `json:"watches"`
+	Connectors []ConnectorStatus `json:"connectors,omitempty"`
 }
 type BundleValidation struct {
 	Version  string   `json:"version"`

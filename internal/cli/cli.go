@@ -37,17 +37,24 @@ service print                        Print launchd plist; does not install
 install-agent --agent claude|codex|opencode|pi|antigravity --dest <directory>
 read-harness                         JSON reader protocol on stdin
 extract-ollama                       JSON extractor protocol on stdin
+read-google|read-github|read-slack|read-granola [--options JSON]
+extract-codex                        Use the configured Codex CLI model
+sync [--connector <id> --baseline]    Discover and queue selected source revisions
+doctor [--json]                      Inspect local configuration and providers
+agent install|status|hook|read        Native cx/cc/agy lifecycle integration
+source <id-or-url> --workspace <name> [--fetch --json]
 
 New captures return pending receipts. Run process or daemon to publish.
 Duplicates return the existing job's actual state.
 `
 
-var booleans = map[string]bool{"--stdin": true, "--json": true, "--once": true, "--help": true, "--version": true}
-var values = map[string]bool{"--home": true, "--workspace": true, "--project": true, "--task": true, "--budget": true, "--as-of": true, "--agent": true, "--dest": true}
+var booleans = map[string]bool{"--stdin": true, "--json": true, "--once": true, "--help": true, "--version": true, "--baseline": true}
+var values = map[string]bool{"--home": true, "--workspace": true, "--project": true, "--task": true, "--budget": true, "--as-of": true, "--agent": true, "--dest": true, "--options": true, "--connector": true}
 var allowed = map[string][]string{
 	"init": {"--workspace"}, "capture": {"--workspace", "--project", "--stdin"}, "record": {"--workspace", "--project", "--stdin"},
 	"context": {"--workspace", "--project", "--task", "--budget", "--as-of", "--json"}, "history": {"--workspace", "--json"}, "validate": {"--workspace"},
 	"status": {}, "process": {}, "daemon": {"--once"}, "retry": {}, "service": {}, "install-agent": {"--agent", "--dest"}, "read-harness": {}, "extract-ollama": {},
+	"read-google": {"--options"}, "read-github": {"--options"}, "read-slack": {"--options"}, "read-granola": {"--options"}, "extract-codex": {}, "sync": {"--connector", "--baseline"}, "doctor": {"--json"},
 }
 
 func parse(args []string) (map[string]string, []string, error) {
@@ -150,6 +157,32 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return 0
 }
 func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	// Agent subcommands have repeatable roots and their own native hook parser.
+	index := 0
+	agentHome := ""
+	for index+1 < len(args) && args[index] == "--home" {
+		if agentHome != "" {
+			return errors.New("duplicate option: --home")
+		}
+		agentHome = args[index+1]
+		index += 2
+	}
+	if index < len(args) && (args[index] == "agent" || args[index] == "source") {
+		if agentHome == "" {
+			agentHome = os.Getenv("LORE_HOME")
+		}
+		if agentHome == "" {
+			agentHome = "~/lore"
+		}
+		home, err := expandHome(agentHome)
+		if err != nil {
+			return err
+		}
+		if args[index] == "source" {
+			return SourceCommand(ctx, home, args[index+1:], stdin, stdout, stderr)
+		}
+		return AgentCommand(ctx, home, args[index+1:], stdin, stdout, stderr)
+	}
 	opts, pos, err := parse(args)
 	if err != nil {
 		return err
@@ -199,6 +232,32 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return err
 	}
 	switch command {
+	case "read-google", "read-github", "read-slack", "read-granola":
+		var input lore.SourceInput
+		if err := readJSON(stdin, &input); err != nil {
+			return err
+		}
+		access, err := lore.ParseProviderAccess(json.RawMessage(opts["--options"]))
+		if err != nil {
+			return err
+		}
+		result, err := lore.ReadProvider(ctx, strings.TrimPrefix(command, "read-"), input, access)
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, result)
+	case "extract-codex":
+		var input map[string]any
+		if err := readJSON(stdin, &input); err != nil {
+			return err
+		}
+		result, err := lore.ExtractWithCodex(ctx, input, lore.CodexOptions{Binary: os.Getenv("LORE_CODEX_BIN")})
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, result)
+	case "doctor":
+		return doctor(ctx, home, stdout)
 	case "install-agent":
 		agent, e := required(opts, "--agent")
 		if e != nil {
@@ -396,6 +455,12 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return writeJSON(stdout, job)
 	}
 	switch command {
+	case "sync":
+		statuses, err := runtime.Sync(ctx, opts["--connector"], opts["--baseline"] != "", true)
+		if writeErr := writeJSON(stdout, statuses); writeErr != nil {
+			return writeErr
+		}
+		return err
 	case "status":
 		status, e := runtime.Status()
 		if e != nil {
@@ -472,8 +537,18 @@ func backlog(home string) (map[string]int, []string, error) {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[state], state))
 		}
 	}
-	if len(parts) == 0 {
-		return counts, nil, nil
+	warnings := []string{}
+	if len(parts) > 0 {
+		warnings = append(warnings, "Processing backlog: "+strings.Join(parts, ", ")+". Context reflects last published knowledge; use status for details.")
 	}
-	return counts, []string{"Processing backlog: " + strings.Join(parts, ", ") + ". Context reflects last published knowledge; use status for details."}, nil
+	connectors, e := runtime.ConnectorStatuses()
+	if e != nil {
+		return nil, nil, e
+	}
+	for _, connector := range connectors {
+		if connector.LastError != "" {
+			warnings = append(warnings, "Connector "+connector.ID+": "+connector.LastError+". Context reflects last published knowledge.")
+		}
+	}
+	return counts, warnings, nil
 }
