@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/beprajwal/lore/compare/v0.3.0...v0.4.0) (2026-12-04)
+
+
+### Features
+
+* **slack:** add direct local OAuth ([#6](https://github.com/beprajwal/lore/issues/6)) ([111d913](https://github.com/beprajwal/lore/commit/111d9132ce018c224871a728049d7294a27de45f))
+
 ## [0.3.0](https://github.com/beprajwal/lore/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
