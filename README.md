@@ -18,7 +18,7 @@ Or install the native macOS/Linux binary for Intel or ARM with mandatory checksu
 curl -fsSL https://raw.githubusercontent.com/beprajwal/lore/main/scripts/install.sh | sh
 ```
 
-The default destination is `~/.local/bin`. Set `LORE_INSTALL_DIR` or `LORE_VERSION` on the installer process to choose a directory or published version. Archives and checksums come from GitHub releases. Skills and command templates are embedded in the executable.
+The default destination is `~/.local/bin`. Ensure that directory is on your shell PATH. Set `LORE_INSTALL_DIR` or `LORE_VERSION` on the installer process to choose a directory or published version. Archives and checksums come from GitHub releases. Skills and command templates are embedded in the executable.
 
 Build from source with [Go 1.27.4](https://go.dev/dl/):
 
@@ -153,3 +153,17 @@ make test
 make check
 go test -race ./...
 ```
+
+## Wiki and queue inspection
+
+`lore rebuild --workspace work` regenerates the readable workspace index, project pages, and relationship/source backlinks from canonical records. These views contain links and explicit lifecycle labels; they do not infer new agreements. They are rebuilt during publication and can be regenerated after deletion. Edit knowledge through capture/reconciliation rather than treating a generated view as an independent source.
+
+```sh
+lore jobs --state failed --limit 50
+lore jobs JOB_ID
+lore retry JOB_ID
+```
+
+Job inspection omits source bodies and extraction drafts. Listing returns a bounded page and an optional `next` cursor; pass that value with `--after` for the following page. Capture IDs, errors, attempts, timestamps, source references, and published record IDs remain visible for recovery.
+
+See [knowledge lifecycle and retrieval](docs/knowledge.md) for changed-source review, attributed extraction corrections, and historical-view limits.

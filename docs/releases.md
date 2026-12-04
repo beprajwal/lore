@@ -8,7 +8,7 @@ Lore releases are built from an exact Git tag. The checked-in configuration targ
 2. Because Release Please uses the repository's `GITHUB_TOKEN`, its PR events do not start another workflow automatically. `release.yml` explicitly dispatches `ci.yml` on the release PR's branch. Ordinary pull requests still use the normal `pull_request` trigger.
 3. Merging the release PR makes Release Please create a draft GitHub release and a `vVERSION` tag. The forced tag permits the first release build while the release is still a draft.
 4. The **same workflow** checks out that exact tag, checks that `VERSION` matches it, runs `go vet` and race tests, and builds without CGO. GoReleaser uploads the archives and checksum manifest, then publishes the existing draft. It preserves the Release Please release notes.
-5. If `HOMEBREW_TAP_TOKEN` is configured, GoReleaser also updates `Casks/lore.rb` in `beprajwal/homebrew-tap`. Without it, binary releases still publish and the cask is generated locally in the release output.
+5. If `HOMEBREW_TAP_TOKEN` is configured, GoReleaser also updates `Casks/lore.rb` in `beprajwal/homebrew-tap`. Without it, binary releases still publish and the cask is generated locally in the release output. The maintained `beprajwal/homebrew-tap` also has an hourly/manual **Update Lore** workflow: it validates the latest complete stable release and its four archive checksums, then commits the cask using its own repository token. That path needs no cross-repository secret.
 
 Do not rely on a tag-push or `release` event starting a second workflow: GitHub suppresses those events when the default Actions token created them. The explicit release job and PR CI dispatch handle both cases. [Release Please action documentation](https://github.com/googleapis/release-please-action#other-actions-on-release-please-prs)
 
@@ -90,3 +90,9 @@ Snapshots work without tags or publishing credentials. They cross-build all four
 - **Tap token expired or denied:** rotate only the tap secret and inspect its repository scope and Contents permission. Check whether release assets finished uploading before deciding which part to retry.
 
 The checked-in infrastructure does not itself enable repository settings, provision secrets, publish tags, or install a service. Those changes happen only through an authorized maintainer action or a subsequent configured release workflow.
+
+## Tap-side release synchronization
+
+The [tap updater](https://github.com/beprajwal/homebrew-tap/blob/main/.github/workflows/update-lore.yml) runs hourly or on manual dispatch. It ignores draft/prerelease versions, rejects incomplete archives, duplicate or invalid checksums, conflicting GitHub asset digests, and version rollback. It atomically regenerates only the Lore cask after validating all four expected platform assets. Failures leave the existing cask intact. The repository token writes only to the tap; no Lore credential is copied to another repository.
+
+After a new Lore release publishes, dispatch **Update Lore** in the tap to make it immediately available, or allow the next scheduled run. GitHub schedule delays and public API limits can postpone an update; inspect the workflow and retry after the service recovers. The direct checksum-verifying installer remains usable from the published release independently of Homebrew synchronization.

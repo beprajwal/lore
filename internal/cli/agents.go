@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/beprajwal/lore/internal/lore"
 )
@@ -57,14 +58,21 @@ func AgentCommand(ctx context.Context, home string, args []string, stdin io.Read
 		}
 		return json.NewEncoder(stdout).Encode(result)
 	case "hook":
-		data, err := io.ReadAll(io.LimitReader(stdin, 1<<20+1))
-		if err != nil {
-			return err
+		if os.Getenv("LORE_EXTRACTOR") == "1" {
+			return json.NewEncoder(stdout).Encode(lore.AgentHookOutput(*agent, *event, lore.AgentHookResult{Skipped: true}))
 		}
-		payload, err := lore.DecodeAgentHookPayload(data)
+		options := lore.AgentHookOptions{Agent: *agent, Event: *event, Workspace: *workspace, Project: *project, Executable: *exe, AllowedRoots: roots}
+		data, err := io.ReadAll(io.LimitReader(stdin, 1<<20+1))
+		var payload map[string]any
+		if err == nil {
+			payload, err = lore.DecodeAgentHookPayload(data)
+		}
 		var result lore.AgentHookResult
 		if err == nil {
-			result, err = lore.HookAgent(ctx, home, lore.AgentHookOptions{Agent: *agent, Event: *event, Workspace: *workspace, Project: *project, Executable: *exe, AllowedRoots: roots, Payload: payload})
+			options.Payload = payload
+			result, err = lore.HookAgent(ctx, home, options)
+		} else {
+			_ = lore.RecordAgentHookFailure(home, options, errors.New("invalid native hook payload"))
 		}
 		// Hooks are advisory: malformed/unsupported transcripts never block a user's
 		// agent. Report a bounded generic diagnostic, never source or native payload.
@@ -86,12 +94,36 @@ func AgentCommand(ctx context.Context, home string, args []string, stdin io.Read
 		}
 		return json.NewEncoder(stdout).Encode(result)
 	case "status":
-		result, err := AgentHookStatus(*agent, *config)
+		result, configErr := AgentHookStatus(*agent, *config)
+		if *agent != "codex" && *agent != "claude" && *agent != "antigravity" {
+			return errors.New("unknown native agent")
+		}
+		diagnostics, err := agentDiagnostics(home, *agent)
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(stdout).Encode(result)
+		configurationError := ""
+		if configErr != nil {
+			configurationError = "Native hook settings could not be inspected; check their JSON format, permissions and configured path."
+		}
+		return json.NewEncoder(stdout).Encode(struct {
+			AgentHookInstallResult
+			Diagnostics        []lore.AgentHookDiagnostic `json:"diagnostics"`
+			ConfigurationError string                     `json:"configurationError,omitempty"`
+		}{result, diagnostics, configurationError})
 	default:
 		return errors.New("unknown agent command")
 	}
+}
+
+func agentDiagnostics(home, agent string) ([]lore.AgentHookDiagnostic, error) {
+	if _, err := os.Stat(filepath.Join(home, "runtime.sqlite")); os.IsNotExist(err) {
+		return []lore.AgentHookDiagnostic{}, nil
+	}
+	runtime, err := lore.NewRuntime(home)
+	if err != nil {
+		return nil, err
+	}
+	defer runtime.Close()
+	return runtime.AgentHookDiagnostics(agent)
 }

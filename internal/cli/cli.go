@@ -32,7 +32,9 @@ record --stdin                       JSON CaptureRequest with records
 context --workspace <name> [--project <name> --task <text> --budget <tokens> --as-of <ISO> --json]
 history <id> --workspace <name> [--json]
 validate --workspace <name>           Check the OKF producer profile
+rebuild --workspace <name>            Regenerate project wiki and backlinks
 status | process | daemon [--once] | retry <id>
+jobs [id] [--state STATE --limit N --after ID]  Inspect queue without source bodies
 service print                        Print launchd plist; does not install
 install-agent --agent claude|codex|opencode|pi|antigravity --dest <directory>
 read-harness                         JSON reader protocol on stdin
@@ -52,7 +54,7 @@ var booleans = map[string]bool{"--stdin": true, "--json": true, "--once": true, 
 var values = map[string]bool{"--home": true, "--workspace": true, "--project": true, "--task": true, "--budget": true, "--as-of": true, "--agent": true, "--dest": true, "--options": true, "--connector": true}
 var allowed = map[string][]string{
 	"init": {"--workspace"}, "capture": {"--workspace", "--project", "--stdin"}, "record": {"--workspace", "--project", "--stdin"},
-	"context": {"--workspace", "--project", "--task", "--budget", "--as-of", "--json"}, "history": {"--workspace", "--json"}, "validate": {"--workspace"},
+	"context": {"--workspace", "--project", "--task", "--budget", "--as-of", "--json"}, "history": {"--workspace", "--json"}, "validate": {"--workspace"}, "rebuild": {"--workspace"},
 	"status": {}, "process": {}, "daemon": {"--once"}, "retry": {}, "service": {}, "install-agent": {"--agent", "--dest"}, "read-harness": {}, "extract-ollama": {},
 	"read-google": {"--options"}, "read-github": {"--options"}, "read-slack": {"--options"}, "read-granola": {"--options"}, "extract-codex": {}, "sync": {"--connector", "--baseline"}, "doctor": {"--json"},
 }
@@ -167,7 +169,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		agentHome = args[index+1]
 		index += 2
 	}
-	if index < len(args) && (args[index] == "agent" || args[index] == "source") {
+	if index < len(args) && (args[index] == "agent" || args[index] == "source" || args[index] == "jobs") {
 		if agentHome == "" {
 			agentHome = os.Getenv("LORE_HOME")
 		}
@@ -177,6 +179,9 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		home, err := expandHome(agentHome)
 		if err != nil {
 			return err
+		}
+		if args[index] == "jobs" {
+			return JobsCommand(ctx, home, args[index+1:], stdout, stderr)
 		}
 		if args[index] == "source" {
 			return SourceCommand(ctx, home, args[index+1:], stdin, stdout, stderr)
@@ -214,7 +219,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			return fmt.Errorf("option %s is not supported for %s", flag, command)
 		}
 	}
-	if contains([]string{"init", "context", "validate", "status", "process", "install-agent", "read-harness", "extract-ollama"}, command) && len(pos) > 0 {
+	if contains([]string{"init", "context", "validate", "rebuild", "status", "process", "install-agent", "read-harness", "extract-ollama"}, command) && len(pos) > 0 {
 		return fmt.Errorf("unexpected argument for %s: %s", command, pos[0])
 	}
 	if command == "daemon" && len(pos) > 0 && !(len(pos) == 1 && pos[0] == "run") {
@@ -306,7 +311,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		return writeJSON(stdout, result)
 	}
-	if command == "validate" || command == "init" || command == "context" || command == "history" {
+	if command == "rebuild" || command == "validate" || command == "init" || command == "context" || command == "history" {
 		workspace, e := required(opts, "--workspace")
 		if e != nil {
 			return e
@@ -328,6 +333,13 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			return nil
 		}
 		store := lore.NewKnowledgeStore(home)
+		if command == "rebuild" {
+			result, err := store.RebuildViews(ctx, workspace)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, result)
+		}
 		if command == "init" {
 			if e := store.Init(workspace); e != nil {
 				return e
@@ -522,33 +534,15 @@ func backlog(home string) (map[string]int, []string, error) {
 		return nil, nil, e
 	}
 	defer runtime.Close()
-	jobs, e := runtime.Jobs()
+	status, e := runtime.Status()
 	if e != nil {
 		return nil, nil, e
 	}
-	for _, job := range jobs {
+	for _, job := range status.Jobs {
 		if job.State != "done" {
-			counts[job.State]++
+			counts[job.State] = job.Count
 		}
 	}
-	var parts []string
-	for _, state := range []string{"pending", "processing", "failed"} {
-		if counts[state] > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", counts[state], state))
-		}
-	}
-	warnings := []string{}
-	if len(parts) > 0 {
-		warnings = append(warnings, "Processing backlog: "+strings.Join(parts, ", ")+". Context reflects last published knowledge; use status for details.")
-	}
-	connectors, e := runtime.ConnectorStatuses()
-	if e != nil {
-		return nil, nil, e
-	}
-	for _, connector := range connectors {
-		if connector.LastError != "" {
-			warnings = append(warnings, "Connector "+connector.ID+": "+connector.LastError+". Context reflects last published knowledge.")
-		}
-	}
+	warnings := lore.RuntimeWarnings(status)
 	return counts, warnings, nil
 }

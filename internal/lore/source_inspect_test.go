@@ -160,3 +160,79 @@ func TestInspectSourceMultipleRevisionsAndSupportingReferences(t *testing.T) {
 		t.Fatalf("%+v %v", bySource, err)
 	}
 }
+
+func TestInspectPreservesExactHostedReaderAndRejectsAmbiguousAccess(t *testing.T) {
+	home := t.TempDir()
+	resource := "https://docs.google.com/document/d/fixture/edit"
+	body := "Exact projected comment evidence."
+	source, err := ResolveSource(context.Background(), SourceInput{Kind: "url", Resource: resource, Content: &body}, LoreConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts := []RecordDraft{{ID: "hosted-reader", Kind: "fact", Title: "Comment", Body: body, Evidence: []Evidence{{Quote: body}}}}
+	records, err := NewKnowledgeStore(home).Publish(CaptureRequest{Workspace: "demo", Source: SourceInput{Kind: "url", Resource: resource}, Records: &drafts}, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := filepath.Join(t.TempDir(), "reader")
+	os.WriteFile(reader, []byte("#!/bin/sh\nprintf '%s' '{\"content\":\"Exact projected comment evidence.\"}'\n"), 0700)
+	runtime, err := NewRuntime(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := runtime.Enqueue(CaptureRequest{Workspace: "demo", Source: SourceInput{Kind: "url", Resource: resource, Reader: []string{reader}}, Records: &drafts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := json.Marshal([]string{records[0].ID})
+	runtime.db.Exec("UPDATE capture_jobs SET state='done',record_ids=? WHERE id=?", string(ids), job.ID)
+	runtime.Close()
+	access, _ := json.Marshal(ProviderAccess{Binary: "/wrong-account/gws"})
+	config, _ := json.Marshal(LoreConfig{Connectors: []ConnectorConfig{{ID: "google", Provider: "google", Workspace: "demo", ReaderOptions: access}}})
+	os.WriteFile(filepath.Join(home, "config.json"), config, 0600)
+	got, err := InspectSource(context.Background(), home, "demo", "hosted-reader", true)
+	if err != nil || got.Content == nil || *got.Content != body {
+		t.Fatal("exact reader projection overridden", got, err)
+	}
+	// A source-only historical reference without a bound reader must not pick the
+	// first of two different accounts merely because config order is stable.
+	otherHome := t.TempDir()
+	none := []RecordDraft{}
+	NewKnowledgeStore(otherHome).Publish(CaptureRequest{Workspace: "demo", Source: SourceInput{Kind: "url", Resource: resource}, Records: &none}, source)
+	config, _ = json.Marshal(LoreConfig{Connectors: []ConnectorConfig{{ID: "a", Provider: "google", Workspace: "demo", ReaderOptions: access}, {ID: "b", Provider: "google", Workspace: "demo", ReaderOptions: json.RawMessage(`{"binary":"/other-account/gws"}`)}}})
+	os.WriteFile(filepath.Join(otherHome, "config.json"), config, 0600)
+	_, err = InspectSource(context.Background(), otherHome, "demo", resource, true)
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatal("ambiguous account silently selected", err)
+	}
+}
+
+func TestInspectRejectsAmbiguousQueuedReadersWithoutExactRecord(t *testing.T) {
+	home := t.TempDir()
+	resource := "https://docs.google.com/document/d/fixture/edit"
+	body := "Retained fixture."
+	source, err := ResolveSource(context.Background(), SourceInput{Kind: "url", Resource: resource, Content: &body}, LoreConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := []RecordDraft{}
+	if _, err = NewKnowledgeStore(home).Publish(CaptureRequest{Workspace: "demo", Source: SourceInput{Kind: "url", Resource: resource}, Records: &none}, source); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reader := range []string{"/account-a/reader", "/account-b/reader"} {
+		job, err := runtime.Enqueue(CaptureRequest{Workspace: "demo", Source: SourceInput{Kind: "url", Resource: resource, Reader: []string{reader}}, Records: &none})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime.db.Exec("UPDATE capture_jobs SET state='done' WHERE id=?", job.ID)
+	}
+	runtime.Close()
+	_, err = InspectSource(context.Background(), home, "demo", resource, true)
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatal("arbitrary queued account reader selected", err)
+	}
+}

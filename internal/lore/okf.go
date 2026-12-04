@@ -76,7 +76,7 @@ func recordDocument(record KnowledgeRecord) (string, error) {
 	if record.DecisionState == "proposed" {
 		status = "draft"
 	}
-	if record.DecisionState == "revoked" || record.DecisionState == "superseded" {
+	if record.CorrectedBy != "" || record.DecisionState == "revoked" || record.DecisionState == "superseded" {
 		status = "deprecated"
 	}
 	front := map[string]any{"type": strings.ToUpper(record.Kind[:1]) + record.Kind[1:], "title": record.Title, "generated": map[string]any{"by": "lore/0.1.0", "at": record.GeneratedAt}, "status": status, "sources": sources, "x-lore-record": metadata}

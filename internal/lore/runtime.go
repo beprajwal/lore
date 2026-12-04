@@ -114,7 +114,8 @@ func (r *Runtime) initialize() error {
  CREATE TABLE IF NOT EXISTS watch_state(id TEXT PRIMARY KEY,revision TEXT,resource TEXT,error TEXT,updated_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS revision_work(fingerprint TEXT PRIMARY KEY,owner TEXT,owner_pid INTEGER,records TEXT);
  CREATE TABLE IF NOT EXISTS published_revisions(fingerprint TEXT PRIMARY KEY,record_ids TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS connector_state(id TEXT PRIMARY KEY,state TEXT NOT NULL,owner TEXT,owner_pid INTEGER,lease_until INTEGER);`)
+ CREATE TABLE IF NOT EXISTS connector_state(id TEXT PRIMARY KEY,state TEXT NOT NULL,owner TEXT,owner_pid INTEGER,lease_until INTEGER);
+ CREATE TABLE IF NOT EXISTS agent_hook_diagnostics(agent TEXT NOT NULL,event TEXT NOT NULL,workspace TEXT NOT NULL,project TEXT NOT NULL,last_attempt_at TEXT NOT NULL,last_success_at TEXT NOT NULL DEFAULT '',last_failure_at TEXT NOT NULL DEFAULT '',error_code TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '',failures INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(agent,event,workspace,project));`)
 		if err != nil {
 			return err
 		}
@@ -392,6 +393,9 @@ func (r *Runtime) Status() (RuntimeStatus, error) {
 	}
 	rows.Close()
 	result.Connectors, err = r.ConnectorStatuses()
+	if err == nil {
+		result.HookErrors, err = r.AgentHookErrors()
+	}
 	return result, err
 }
 func (r *Runtime) Retry(id string) (CaptureJob, error) {
@@ -606,15 +610,7 @@ func (r *Runtime) processJob(ctx context.Context, row runtimeRow, config LoreCon
 		if err != nil {
 			return err
 		}
-		relevant := []KnowledgeRecord{}
-		for _, record := range existing {
-			if record.Project == request.Project {
-				relevant = append(relevant, record)
-			}
-		}
-		if len(relevant) > 100 {
-			relevant = relevant[len(relevant)-100:]
-		}
+		relevant := SelectReconciliationCandidates(existing, request.Project, source, 100)
 		var checkpoint sql.NullString
 		if err = r.db.QueryRow("SELECT records FROM revision_work WHERE fingerprint=?", key).Scan(&checkpoint); err != nil {
 			return err

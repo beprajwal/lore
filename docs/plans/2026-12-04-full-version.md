@@ -14,7 +14,7 @@ Selected-source connectors discover metadata and durably queue source revisions.
 - [x] Generic connector orchestration: `discovery.go`, `discovery_test.go`, config/status/runtime integration. Example input `{"id":"notes","provider":"google","workspace":"demo","maxCaptures":5,"options":{"driveQueries":["trashed=false and name contains 'Architecture'"]}}`. Persist metadata atomically before enqueue; acknowledge only durable receipts; replay safely across crashes and simultaneous workers. Tests exercise baseline, overflow, failure, changed revisions and deleted access.
 - [x] CLI integration: `read-google`, `read-slack`, `read-granola`, `extract-codex`, `sync`, `source`, `doctor`, `agent`. All program interfaces emit bounded JSON and redact provider errors. Verify CLI tests and daemon end-to-end.
 - [x] Runtime setup: back up private config and service, build native binary, replace Python worker with native daemon discovery, install hooks for cx/cc/agy, preserve 81 existing records and all citations. Verify old bundles remain valid and no model recursion occurs.
-- [ ] Historical continuation: use resumable source catalogs to retry quota gaps with bounded requests; report unavailable sources honestly. No invented credentials or access.
+- [x] Historical continuation: use resumable source catalogs to retry quota gaps with bounded requests; report unavailable sources honestly. No invented credentials or access.
 - [ ] Release: update usage/provider/agent docs and install assets, run test/vet/race/cross-platform build/GoReleaser snapshot checks, review diff, conventional commit, push feature branch and prepare release through existing Release Please workflow.
 
 ## Verification and finish
@@ -24,3 +24,7 @@ Use Go 1.27.4, verified against go.dev as latest stable. Baseline tests precede 
 ## Local verification
 
 Full Go tests, race detection and vet pass. CGO-free builds pass for macOS/Linux on Intel and ARM. Native Google/GitHub discovery and Granola notes/full paginated transcript retrieval passed against authorized providers. Five selected metadata baselines enqueue zero historical bodies. Native launchd daemon is running; all three installed start hooks return context. Agent restart and native trust review remain necessary. Existing knowledge validates with no errors. Slack code is fixture-tested; live activation requires authorized access. Historical coverage remains bounded and explicitly cataloged.
+
+## Completion audit
+
+The design audit added task relevance ranking shared with reconciliation, changed-source review labels, explicit attributed extraction corrections with preserved history, generated project/wiki/source navigation, rebuildable backlinks, bounded body-free job inspection, sanitized persistent hook diagnostics, account-bound source retrieval, and readable HTML with explicit artifact export/import guidance. Native trust remains controlled by each agent. Effective-date history does not claim a reconstructed observation-time snapshot. Full normal and race tests, vet and all four CGO-free targets pass; final review checks are repeated after review fixes. Homebrew tap synchronization now runs with its own repository token and passed its first live run. Publication proceeds through the existing Release Please PR.
