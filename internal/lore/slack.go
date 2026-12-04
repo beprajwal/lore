@@ -26,11 +26,12 @@ func (e *ProviderRateLimitError) Error() string {
 }
 
 type SlackOptions struct {
-	Token    string
-	Client   *http.Client
-	BaseURL  string
-	MaxPages int
-	Limit    int
+	Token          string
+	CredentialFile string
+	Client         *http.Client
+	BaseURL        string
+	MaxPages       int
+	Limit          int
 }
 type SlackDiscoveryConfig struct {
 	Channels     []string `json:"channels"`
@@ -127,9 +128,62 @@ type slackResponse struct {
 	Error    string         `json:"error"`
 	Messages []slackMessage `json:"messages"`
 	HasMore  bool           `json:"has_more"`
+	Channels []SlackChannel `json:"channels"`
 	Metadata struct {
 		Cursor string `json:"next_cursor"`
 	} `json:"response_metadata"`
+}
+
+type SlackChannel struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Private bool   `json:"is_private"`
+}
+
+// ListSlackChannels returns only channel metadata to select a connector's scope.
+func ListSlackChannels(ctx context.Context, workspace string, options SlackOptions) ([]SlackChannel, error) {
+	workspace, err := slackWorkspace(workspace)
+	if err != nil {
+		return nil, err
+	}
+	options, err = slackCredentialsForWorkspace(ctx, workspace, options)
+	if err != nil {
+		return nil, err
+	}
+	pages, limit, err := slackBounds(options.MaxPages, options.Limit)
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{"types": {"public_channel,private_channel"}, "exclude_archived": {"true"}, "limit": {strconv.Itoa(limit)}}
+	result := []SlackChannel{}
+	seen := map[string]bool{}
+	cursors := map[string]bool{}
+	for page := 0; page < pages; page++ {
+		response, err := slackCall(ctx, "conversations.list", params, options)
+		if err != nil {
+			return nil, err
+		}
+		for _, channel := range response.Channels {
+			if !slackChannel.MatchString(channel.ID) {
+				return nil, errors.New("invalid Slack channel metadata")
+			}
+			if !seen[channel.ID] {
+				result = append(result, channel)
+				seen[channel.ID] = true
+			}
+		}
+		cursor := response.Metadata.Cursor
+		if cursor == "" {
+			sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+			return result, nil
+		}
+		if cursors[cursor] {
+			return nil, errors.New("repeated Slack channel cursor")
+		}
+		cursors[cursor] = true
+		params.Set("cursor", cursor)
+	}
+	return nil, errors.New("Slack channel listing exceeds page limit; increase maxPages")
 }
 
 func slackCall(ctx context.Context, method string, params url.Values, options SlackOptions) (slackResponse, error) {
@@ -317,10 +371,34 @@ func ReadSlack(ctx context.Context, input SourceInput, options SlackOptions) (Re
 	if e != nil {
 		return ReaderOutput{}, e
 	}
+	options, e = slackCredentialsForWorkspace(ctx, workspace, options)
+	if e != nil {
+		return ReaderOutput{}, e
+	}
 	return readSlackThread(ctx, workspace, channel, ts, options)
 }
+
+func slackCredentialsForWorkspace(ctx context.Context, workspace string, options SlackOptions) (SlackOptions, error) {
+	if options.CredentialFile == "" {
+		return options, nil
+	}
+	if options.Token != "" {
+		return options, errors.New("ambiguous Slack credentials")
+	}
+	token, err := SlackCredentialToken(ctx, options.CredentialFile, workspace)
+	if err != nil {
+		return options, err
+	}
+	options.Token = token
+	return options, nil
+}
+
 func DiscoverSlack(ctx context.Context, config SlackDiscoveryConfig, options SlackOptions) ([]DiscoveredSource, error) {
 	workspace, e := slackWorkspace(config.WorkspaceURL)
+	if e != nil {
+		return nil, e
+	}
+	options, e = slackCredentialsForWorkspace(ctx, workspace, options)
 	if e != nil {
 		return nil, e
 	}
