@@ -38,6 +38,15 @@ func doctor(ctx context.Context, home string, out io.Writer) error {
 		}
 	}
 	result := map[string]any{"home": home, "runtime": status, "hookDiagnostics": diagnostics, "binaries": binaries, "hooks": hooks, "slackTokenAvailable": os.Getenv("LORE_SLACK_TOKEN") != "" || os.Getenv("SLACK_TOKEN") != "", "granolaAuthentication": "owned by configured OAuth/MCP bridge; not checked by doctor", "config": filepath.Join(home, "config.json")}
+	slackStatus, slackErr := lore.InspectSlackCredential(filepath.Join(home, "providers", "slack", "credentials.json"))
+	if slackErr == nil {
+		result["slackAuthentication"] = slackStatus
+		if slackStatus.Connected {
+			result["slackTokenAvailable"] = true
+		}
+	} else {
+		result["slackAuthentication"] = "No valid local OAuth credentials; use lore slack status."
+	}
 	if statusErr != nil {
 		result["runtimeError"] = "Runtime status unavailable; validate config.json. Other local diagnostics remain available."
 	}

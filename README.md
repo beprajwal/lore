@@ -51,14 +51,14 @@ lore source RECORD_ID --workspace work --fetch --json
 | --- | --- | --- |
 | Google | Existing authenticated `gws` CLI | Docs tabs/tables, email messages/threads, text and Word files; optional document comments/replies |
 | GitHub | Existing authenticated `gh` CLI | Pull requests, discussion comments, reviews, review comments, pinned text files |
-| Slack | Authorized token in an environment variable | Selected channels and complete paginated threads |
+| Slack | Direct local OAuth/PKCE or authorized environment token | Selected channels and complete paginated threads |
 | Granola | Authorized OAuth/MCP bridge | Selected meeting discovery, notes, and optional transcripts |
 | Agents | Explicit repository-scoped native hooks | Actual user and assistant messages, with byte-range provenance |
 | Other sources | Configured reader argv or forwarded text | Files, HTTP, artifacts, exports, original notes, Harness sessions |
 
 No Slack bot or hosted Lore service is required. Access remains subject to the provider's account, plan, scopes, and rate limits. Lore never extracts credentials from app caches. Scope discovery explicitly rather than ingesting an entire accessible account.
 
-Details: [Google](docs/google.md), [GitHub](docs/github.md), [Slack and Granola](docs/providers.md), [agents](docs/agents.md).
+Details: [Google](docs/google.md), [GitHub](docs/github.md), [direct Slack setup](docs/slack.md), [provider contracts](docs/providers.md), [agents](docs/agents.md).
 
 ## Extraction and discovery
 

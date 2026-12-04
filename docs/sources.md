@@ -23,7 +23,7 @@ Supported Google Docs/Drive/Gmail identities, GitHub pull requests and pinned bl
 
 Fetching never publishes a record, changes retention, or saves another source copy. The response reports both retained and fetched content revisions and whether they match. External retrieval reads the source available now; a changed revision is not a reconstruction of its earlier content. Deleted, rewritten, inaccessible, or unsupported source files may be unavailable even when their retained evidence remains readable.
 
-Use `--json` for structured metadata and an optional `content` field. Full content appears only when `--fetch` is explicitly supplied. Provider credentials stay in the configured CLI or named environment variable; embedded-credential URLs are rejected.
+Use `--json` for structured metadata and an optional `content` field. Full content appears only when `--fetch` is explicitly supplied. Provider credentials stay in the configured CLI, named environment variable, or private Slack OAuth credential file; embedded-credential URLs are rejected.
 
 ## Files, public pages, and Claude artifact exports
 

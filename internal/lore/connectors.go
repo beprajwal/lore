@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -17,6 +18,7 @@ type ProviderAccess struct {
 	Binary            string   `json:"binary,omitempty"`
 	Command           []string `json:"command,omitempty"`
 	TokenEnv          string   `json:"tokenEnv,omitempty"`
+	CredentialFile    string   `json:"credentialFile,omitempty"`
 	TimeoutMs         int      `json:"timeoutMs,omitempty"`
 	MaxPages          int      `json:"maxPages,omitempty"`
 	IncludeTranscript bool     `json:"includeTranscript,omitempty"`
@@ -52,6 +54,9 @@ func ParseProviderAccess(raw json.RawMessage) (ProviderAccess, error) {
 	if a.TokenEnv != "" && os.Getenv(a.TokenEnv) == "" {
 		return a, errors.New("explicit provider tokenEnv is unset")
 	}
+	if a.CredentialFile != "" && (!filepath.IsAbs(a.CredentialFile) || a.TokenEnv != "") {
+		return a, errors.New("credentialFile must be absolute and cannot be combined with tokenEnv")
+	}
 	return a, nil
 }
 func (a ProviderAccess) timeout() time.Duration {
@@ -75,7 +80,7 @@ func ReadProvider(ctx context.Context, provider string, input SourceInput, a Pro
 		if a.TokenEnv != "" {
 			token = os.Getenv(a.TokenEnv)
 		}
-		return ReadSlack(ctx, input, SlackOptions{Token: token, MaxPages: a.MaxPages})
+		return ReadSlack(ctx, input, SlackOptions{Token: token, CredentialFile: a.CredentialFile, MaxPages: a.MaxPages})
 	case "granola":
 		return ReadGranola(ctx, input, GranolaOptions{Command: a.Command, Timeout: a.timeout(), MaxPages: a.MaxPages, IncludeTranscript: a.IncludeTranscript})
 	default:
@@ -125,7 +130,7 @@ func connectorDiscoverer(c ConnectorConfig, timeout time.Duration) (DiscoverFunc
 			token = os.Getenv(a.TokenEnv)
 		}
 		return func(ctx context.Context) ([]DiscoveredSource, error) {
-			return DiscoverSlack(ctx, options, SlackOptions{Token: token, MaxPages: a.MaxPages})
+			return DiscoverSlack(ctx, options, SlackOptions{Token: token, CredentialFile: a.CredentialFile, MaxPages: a.MaxPages})
 		}, nil
 	case "granola":
 		var options GranolaDiscoveryConfig

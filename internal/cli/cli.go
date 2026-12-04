@@ -44,6 +44,7 @@ extract-codex                        Use the configured Codex CLI model
 sync [--connector <id> --baseline]    Discover and queue selected source revisions
 doctor [--json]                      Inspect local configuration and providers
 agent install|status|hook|read        Native cx/cc/agy lifecycle integration
+slack login|status|channels|manifest Direct local Slack OAuth (read-only)
 source <id-or-url> --workspace <name> [--fetch --json]
 
 New captures return pending receipts. Run process or daemon to publish.
@@ -169,7 +170,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		agentHome = args[index+1]
 		index += 2
 	}
-	if index < len(args) && (args[index] == "agent" || args[index] == "source" || args[index] == "jobs") {
+	if index < len(args) && (args[index] == "agent" || args[index] == "source" || args[index] == "jobs" || args[index] == "slack") {
 		if agentHome == "" {
 			agentHome = os.Getenv("LORE_HOME")
 		}
@@ -182,6 +183,9 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 		if args[index] == "jobs" {
 			return JobsCommand(ctx, home, args[index+1:], stdout, stderr)
+		}
+		if args[index] == "slack" {
+			return SlackCommand(ctx, home, args[index+1:], stdout, stderr)
 		}
 		if args[index] == "source" {
 			return SourceCommand(ctx, home, args[index+1:], stdin, stdout, stderr)
