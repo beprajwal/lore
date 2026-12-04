@@ -76,7 +76,7 @@ func uniqueStrings(values []string) []string {
 }
 
 // KnowledgeStore serializes only publication and reads; model execution is outside this boundary.
-// Its durable roll-forward journal is compatible with Lore's Bun v0.1 store.
+// Its durable roll-forward journal completes interrupted multi-file updates.
 type KnowledgeStore struct{ Home string }
 
 func NewKnowledgeStore(home string) *KnowledgeStore {

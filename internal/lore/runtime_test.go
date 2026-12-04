@@ -2,7 +2,6 @@ package lore
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -404,31 +403,6 @@ func TestRuntimeCancellationReleasesClaimsWithoutLosingInput(t *testing.T) {
 		t.Fatal("cancelled worker retained revision claim")
 	}
 }
-func TestRuntimeMigratesLegacyQueueWithoutWipingJobs(t *testing.T) {
-	home := t.TempDir()
-	db, err := sql.Open("sqlite", filepath.Join(home, "runtime.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Exec(`CREATE TABLE capture_jobs(id TEXT PRIMARY KEY,fingerprint TEXT UNIQUE NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,error TEXT,record_ids TEXT,next_at INTEGER NOT NULL DEFAULT 0,owner TEXT,owner_pid INTEGER,lease_until INTEGER)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := `{"workspace":"demo","source":{"kind":"note","resource":"legacy","content":"original"}}`
-	_, err = db.Exec("INSERT INTO capture_jobs(id,fingerprint,request,state,created_at,updated_at) VALUES(?,?,?,?,?,?)", "job_bun_existing", "bun-fingerprint", req, "pending", runtimeNow(), runtimeNow())
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	runtimeConfig(t, home, "invalid")
-	r := runtimeOpen(t, home)
-	runtimeProcess(t, r)
-	job := runtimeJobs(t, r)[0]
-	if job.ID != "job_bun_existing" || job.State != "failed" || job.Request.Records != nil || job.Request.Source.Content == nil {
-		t.Fatalf("legacy queue lost identity/inferred semantics: %+v", job)
-	}
-}
-
 func TestRuntimeCancellationWhileWaitingForKnowledgeLock(t *testing.T) {
 	home := t.TempDir()
 	r := runtimeOpen(t, home)
@@ -510,5 +484,61 @@ func TestRuntimeStructuredEvidenceAllowsNepaliCharacters(t *testing.T) {
 	records, err := NewKnowledgeStore(home).List("demo")
 	if err != nil || len(records) != 1 || records[0].Evidence[0].Quote != quote {
 		t.Fatalf("evidence did not survive: %+v %v", records, err)
+	}
+}
+
+func TestQueuedSourceFailureAndRecoveryUpdateAvailability(t *testing.T) {
+	home := t.TempDir()
+	resource := "https://EXAMPLE.test:443/source#old-locator"
+	body := "Original evidence."
+	input := SourceInput{Kind: "url", Resource: resource, Content: &body}
+	source, err := ResolveSource(context.Background(), input, LoreConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts := []RecordDraft{{ID: "availability-fact", Kind: "fact", Title: "Evidence", Body: body, Evidence: []Evidence{{Quote: body}}}}
+	store := NewKnowledgeStore(home)
+	if _, err = store.Publish(CaptureRequest{Workspace: "demo", Source: input, Records: &drafts}, source); err != nil {
+		t.Fatal(err)
+	}
+	reader := filepath.Join(t.TempDir(), "reader")
+	if err = os.WriteFile(reader, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewRuntime(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	none := []RecordDraft{}
+	job, err := r.Enqueue(CaptureRequest{Workspace: "demo", Source: SourceInput{Kind: "url", Resource: resource, Reader: []string{reader}}, Records: &none})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed, err := r.ProcessOnce(context.Background())
+	if err != nil || len(completed) != 1 || completed[0].State != "failed" {
+		t.Fatalf("%+v %v", completed, err)
+	}
+	records, err := store.List("demo")
+	if err != nil || len(records) != 1 || records[0].Source.Availability != "unavailable" {
+		t.Fatalf("latest failed source check remained available: %+v %v", records, err)
+	}
+	inspection, err := InspectSource(context.Background(), home, "demo", records[0].ID, false)
+	if err != nil || inspection.Sources[0].Source.Availability != "unavailable" {
+		t.Fatalf("retained source availability: %+v %v", inspection, err)
+	}
+	if err = os.WriteFile(reader, []byte("#!/bin/sh\nprintf '%s' '{\"content\":\"Original evidence.\"}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Retry(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	completed, err = r.ProcessOnce(context.Background())
+	if err != nil || len(completed) != 1 || completed[0].State != "done" {
+		t.Fatalf("recovery %+v %v", completed, err)
+	}
+	records, err = store.List("demo")
+	if err != nil || records[0].Source.Availability != "available" {
+		t.Fatalf("source recovery not reflected: %+v %v", records, err)
 	}
 }

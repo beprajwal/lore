@@ -190,6 +190,18 @@ func ResolveSource(ctx context.Context, input SourceInput, config LoreConfig) (R
 				return ResolvedSource{}, errors.New("source reader revision must be a string")
 			}
 		}
+	} else if input.Kind == "url" && input.Content == nil && inspectionProvider(resource) != "" {
+		request := input
+		request.Resource = resource
+		output, e := autoReadProvider(ctx, request, config)
+		if e != nil {
+			return ResolvedSource{}, e
+		}
+		content = output.Content
+		if title == "" {
+			title = output.Title
+		}
+		providerRevision = output.Revision
 	} else if input.Content != nil {
 		content = *input.Content
 	} else if input.Kind == "file" || input.Kind == "session" {

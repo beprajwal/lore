@@ -113,45 +113,12 @@ func (r *Runtime) initialize() error {
 		_, err := conn.ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS capture_jobs(id TEXT PRIMARY KEY,fingerprint TEXT UNIQUE NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,error TEXT,record_ids TEXT,next_at INTEGER NOT NULL DEFAULT 0,owner TEXT,owner_pid INTEGER,lease_until INTEGER,revision_key TEXT,inferred INTEGER NOT NULL DEFAULT 0,observation_key TEXT);
  CREATE TABLE IF NOT EXISTS watch_state(id TEXT PRIMARY KEY,revision TEXT,resource TEXT,error TEXT,updated_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS revision_work(fingerprint TEXT PRIMARY KEY,owner TEXT,owner_pid INTEGER,records TEXT);
- CREATE TABLE IF NOT EXISTS published_revisions(fingerprint TEXT PRIMARY KEY,record_ids TEXT NOT NULL);`)
+ CREATE TABLE IF NOT EXISTS published_revisions(fingerprint TEXT PRIMARY KEY,record_ids TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS connector_state(id TEXT PRIMARY KEY,state TEXT NOT NULL,owner TEXT,owner_pid INTEGER,lease_until INTEGER);`)
 		if err != nil {
 			return err
 		}
-		for _, migration := range []struct{ table, name, kind string }{{"capture_jobs", "revision_key", "TEXT"}, {"capture_jobs", "inferred", "INTEGER NOT NULL DEFAULT 0"}, {"capture_jobs", "observation_key", "TEXT"}, {"watch_state", "resource", "TEXT"}} {
-			rows, err := conn.QueryContext(context.Background(), "PRAGMA table_info("+migration.table+")")
-			if err != nil {
-				return err
-			}
-			found := false
-			for rows.Next() {
-				var index, notnull, pk int
-				var name, kind string
-				var defaultValue any
-				if err = rows.Scan(&index, &name, &kind, &notnull, &defaultValue, &pk); err != nil {
-					rows.Close()
-					return err
-				}
-				if name == migration.name {
-					found = true
-				}
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			if !found {
-				if _, err = conn.ExecContext(context.Background(), "ALTER TABLE "+migration.table+" ADD COLUMN "+migration.name+" "+migration.kind); err != nil {
-					return err
-				}
-				if migration.name == "inferred" {
-					if _, err = conn.ExecContext(context.Background(), "UPDATE capture_jobs SET inferred=CASE WHEN json_extract(request,'$.records') IS NULL THEN 1 ELSE 0 END"); err != nil {
-						return err
-					}
-				}
 
-			}
-		}
 		return nil
 	})
 	if err != nil {
@@ -289,6 +256,19 @@ func (r *Runtime) config() (LoreConfig, error) {
 			return config, fmt.Errorf("invalid config watch: %w", err)
 		}
 	}
+	if raw, ok := fields["connectors"]; ok && string(raw) == "null" {
+		return config, errors.New("invalid config connectors")
+	}
+	connectorIDs := map[string]bool{}
+	for _, connector := range config.Connectors {
+		if connectorIDs[connector.ID] {
+			return config, errors.New("duplicate connector id")
+		}
+		connectorIDs[connector.ID] = true
+		if err := validateConnector(connector); err != nil {
+			return config, fmt.Errorf("invalid connector: %w", err)
+		}
+	}
 	return config, nil
 }
 func (r *Runtime) Enqueue(req CaptureRequest) (CaptureJob, error) {
@@ -407,7 +387,12 @@ func (r *Runtime) Status() (RuntimeStatus, error) {
 		}
 		result.Watches = append(result.Watches, watch)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	rows.Close()
+	result.Connectors, err = r.ConnectorStatuses()
+	return result, err
 }
 func (r *Runtime) Retry(id string) (CaptureJob, error) {
 	var result CaptureJob
@@ -532,7 +517,7 @@ func runtimeRevisionKey(req CaptureRequest, source ResolvedSource, inferred bool
 	if inferred {
 		records = nil
 	}
-	// Field order matches Bun's JSON.stringify publication identity.
+	// Keep the serialized field order stable for revision identity.
 	input := struct {
 		Workspace string         `json:"workspace"`
 		Project   string         `json:"project,omitempty"`
@@ -550,6 +535,29 @@ func (r *Runtime) processJob(ctx context.Context, row runtimeRow, config LoreCon
 	request := row.job.Request
 	source, err := ResolveSource(ctx, request.Source, config)
 	if err != nil {
+		// A failed external read is the latest availability observation even
+		// when it came from a queued capture rather than an explicit watch.
+		// Cancellation and invalid inline content do not establish an outage.
+		if ctx.Err() == nil && request.Source.Kind != "note" && (request.Source.Content == nil || len(request.Source.Reader) > 0) {
+			resource := request.Source.Resource
+			if request.Source.Kind == "url" {
+				normalized, e := canonicalURL(resource)
+				if e != nil {
+					return err
+				}
+				resource = normalized
+			}
+			if (request.Source.Kind == "file" || request.Source.Kind == "session") && len(request.Source.Reader) == 0 {
+				if absolute, e := filepath.Abs(resource); e == nil {
+					resource = absolute
+					if canonical, e := filepath.EvalSymlinks(absolute); e == nil {
+						resource = canonical
+					}
+				}
+			}
+			availabilityErr := NewKnowledgeStore(r.Home).SetSourceAvailabilityContext(ctx, request.Workspace, resource, "unavailable")
+			return errors.Join(err, availabilityErr)
+		}
 		return err
 	}
 	key, err := runtimeRevisionKey(request, source, row.inferred)
@@ -736,6 +744,12 @@ func (r *Runtime) ProcessOnce(ctx context.Context) ([]CaptureJob, error) {
 func (r *Runtime) Poll(ctx context.Context) error {
 	config, err := r.config()
 	if err != nil {
+		return err
+	}
+	// Discovery failures are visible in connector status but do not prevent
+	// already-queued captures or independent watches from being processed.
+	_, _ = r.Sync(ctx, "", false, false)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	for _, watch := range config.Watches {

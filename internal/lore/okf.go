@@ -24,7 +24,7 @@ func Document(metadata map[string]any, body string) (string, error) {
 	return "---\n" + strings.TrimRight(buffer.String(), "\n") + "\n---\n" + body + "\n", nil
 }
 
-// Frontmatter accepts both Bun's legacy YAML and documents produced by Go.
+// Frontmatter reads YAML metadata from a knowledge document.
 func Frontmatter(text string) (map[string]any, error) {
 	metadata, _, err := splitFrontmatter(text)
 	return metadata, err

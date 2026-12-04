@@ -187,7 +187,7 @@ func TestAntigravityCommandSkills(t *testing.T) {
 		t.Fatal("remember lost decision/queue rules")
 	}
 	if _, err := os.Stat(filepath.Join(dest, "workflows")); !os.IsNotExist(err) {
-		t.Fatal("legacy workflows installed")
+		t.Fatal("obsolete workflow assets installed")
 	}
 
 	blocked := t.TempDir()
