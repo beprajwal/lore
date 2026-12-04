@@ -162,3 +162,60 @@ func TestOllamaStructuredProtocol(t *testing.T) {
 		t.Fatal("implicit model accepted")
 	}
 }
+
+func TestClaudeAppLinksRequireExplicitExportOrForward(t *testing.T) {
+	forbidProviderHTML(t)
+	for _, resource := range []string{"https://claude.ai/artifacts/example", "https://claude.ai/public/artifacts/example", "https://claude.ai/chat/example", "https://claude.ai/share/example"} {
+		_, err := ResolveSource(context.Background(), SourceInput{Kind: "url", Resource: resource}, LoreConfig{})
+		if err == nil || !strings.Contains(err.Error(), "export") || strings.Contains(err.Error(), "raw HTTP") {
+			t.Fatalf("Claude app link fetched as website: %s %v", resource, err)
+		}
+	}
+	text := "Exported artifact source text."
+	got, err := ResolveSource(context.Background(), SourceInput{Kind: "url", Resource: "https://claude.ai/artifacts/example", Content: &text}, LoreConfig{})
+	if err != nil || got.Content != text {
+		t.Fatal("explicit forward rejected", got, err)
+	}
+}
+
+func TestHTTPHTMLExtractsArticleAndRejectsShellsAndBinary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/article":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, `<html><head><title>Architecture update</title><style>STYLE SECRET</style></head><body><nav>NAV SECRET</nav><article><h1>Storage proposal</h1><p>Ada proposed <b>SQLite</b> for the prototype.</p><p>See <a href="/decision">decision notes</a>.</p><script>SCRIPT SECRET</script></article><footer>FOOTER SECRET</footer></body></html>`)
+		case "/shell":
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, `<html><body><div id="root"></div><script>bootstrap()</script></body></html>`)
+		case "/login":
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, `<html><body><h1>Sign in</h1><form><input type="password"/><button>Continue</button></form></body></html>`)
+		case "/pdf":
+			w.Header().Set("Content-Type", "application/pdf")
+			io.WriteString(w, "%PDF-1.7\nNot extracted text")
+		case "/html-binary":
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, "%PDF-1.7\nNot extracted text")
+		case "/redirect":
+			http.Redirect(w, r, "https://claude.ai/artifacts/example", http.StatusFound)
+		case "/binary":
+			w.Header().Set("Content-Type", "text/plain")
+			w.Write([]byte{'a', 0, 'b'})
+		}
+	}))
+	defer server.Close()
+	source, err := ResolveSource(context.Background(), SourceInput{Kind: "url", Resource: server.URL + "/article"}, LoreConfig{})
+	if err != nil || !strings.Contains(source.Content, "Ada proposed SQLite for the prototype.") || source.Title != "Architecture update" || strings.Contains(source.Content, "SECRET") || strings.Contains(source.Content, "<html>") {
+		t.Fatal(source, err)
+	}
+	for _, path := range []string{"/shell", "/login", "/pdf", "/binary", "/html-binary", "/redirect"} {
+		if _, err := ResolveSource(context.Background(), SourceInput{Kind: "url", Resource: server.URL + path}, LoreConfig{}); err == nil {
+			t.Fatal("unsupported body accepted", path)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "export.pdf")
+	os.WriteFile(file, []byte("%PDF-1.7\nNot extracted text"), 0600)
+	if _, err := ResolveSource(context.Background(), SourceInput{Kind: "file", Resource: file}, LoreConfig{}); err == nil {
+		t.Fatal("binary file accepted as text")
+	}
+}

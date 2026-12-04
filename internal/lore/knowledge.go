@@ -345,7 +345,11 @@ func (s *KnowledgeStore) load(workspace string) ([]KnowledgeRecord, error) {
 			records = append(records, record)
 		}
 	}
-	return records, nil
+	documents, err := inspectDocuments(root)
+	if err != nil {
+		return nil, err
+	}
+	return recordsWithFreshness(records, documents), nil
 }
 func (s *KnowledgeStore) Init(workspace string) error {
 	return s.InitContext(context.Background(), workspace)
@@ -392,7 +396,7 @@ func validateKnowledgeDraft(d RecordDraft, source ResolvedSource) error {
 			return invalidKnowledge("Invalid decisionState")
 		}
 	}
-	relations := [][]string{d.Supersedes, d.Revokes, d.Supports}
+	relations := [][]string{d.Supersedes, d.Revokes, d.Supports, d.Corrects}
 	count := 0
 	for _, ids := range append(relations, d.ConflictsWith) {
 		for _, id := range ids {
@@ -411,6 +415,12 @@ func validateKnowledgeDraft(d RecordDraft, source ResolvedSource) error {
 	}
 	if d.Supports != nil && len(d.Supports) != 1 {
 		return invalidKnowledge("Support requires exactly one target")
+	}
+	if len(d.Corrects) > 0 && (len(d.Corrects) != 1 || strings.TrimSpace(d.CorrectionReason) == "" || utf8.RuneCountInString(d.CorrectionReason) > 4096) {
+		return invalidKnowledge("Correction requires exactly one target and a reason")
+	}
+	if len(d.Corrects) == 0 && d.CorrectionReason != "" {
+		return invalidKnowledge("Correction reason requires a correction target")
 	}
 	support := len(d.Supports) > 0
 	if len(d.Revokes) > 0 && (d.Kind != "decision" || d.DecisionState != "revoked") {
@@ -452,12 +462,16 @@ func normalizedKnowledge(record KnowledgeRecord) string {
 	record.GeneratedAt = ""
 	record.Source.ObservedAt = ""
 	record.Source.Availability = ""
+	record.Source.Freshness = ""
+	record.Source.LatestRevision = ""
+	record.Source.LatestObservedAt = ""
 	record.AdditionalSources = nil
 	if record.DecisionState == "superseded" || record.RevokedBy != "" {
 		record.DecisionState = "accepted"
 	}
 	record.SupersededBy = ""
 	record.RevokedBy = ""
+	record.CorrectedBy = ""
 	return canonicalKnowledge(record)
 }
 func lookupKnowledge(records []KnowledgeRecord, id string) (KnowledgeRecord, bool) {
@@ -468,13 +482,17 @@ func lookupKnowledge(records []KnowledgeRecord, id string) (KnowledgeRecord, boo
 	}
 	return KnowledgeRecord{}, false
 }
-func sourceReference(source ResolvedSource) SourceReference {
+func sourceReference(source ResolvedSource, authors ...string) SourceReference {
+	author := ""
+	if len(authors) > 0 {
+		author = authors[0]
+	}
 	id := "s-" + coreHash(source.ID)
 	directory := "sources"
 	if source.Retention == "original" {
 		directory = "originals"
 	}
-	return SourceReference{ID: id, Kind: source.Kind, Resource: source.Resource, Title: source.Title, Revision: source.Revision, ProviderRevision: source.ProviderRevision, ObservedAt: source.ObservedAt, OccurredAt: source.OccurredAt, Retention: source.Retention, Path: directory + "/" + id + "-" + coreHash(source.Revision) + ".md", Availability: "available"}
+	return SourceReference{Author: author, ID: id, Kind: source.Kind, Resource: source.Resource, Title: source.Title, Revision: source.Revision, ProviderRevision: source.ProviderRevision, ObservedAt: source.ObservedAt, OccurredAt: source.OccurredAt, Retention: source.Retention, Path: directory + "/" + id + "-" + coreHash(source.Revision) + ".md", Availability: "available"}
 }
 func (s *KnowledgeStore) Publish(request CaptureRequest, source ResolvedSource) ([]KnowledgeRecord, error) {
 	return s.PublishContext(context.Background(), request, source)
@@ -496,7 +514,13 @@ func (s *KnowledgeStore) PublishContext(ctx context.Context, request CaptureRequ
 	if request.Records != nil {
 		drafts = *request.Records
 	}
+	if utf8.RuneCountInString(request.Author) > 512 {
+		return nil, invalidKnowledge("Author attribution exceeds 512 characters")
+	}
 	for _, d := range drafts {
+		if len(d.Corrects) > 0 && strings.TrimSpace(request.Author) == "" {
+			return nil, invalidKnowledge("Manual correction requires an attributed author")
+		}
 		if err := validateKnowledgeDraft(d, source); err != nil {
 			return nil, err
 		}
@@ -508,7 +532,42 @@ func (s *KnowledgeStore) PublishContext(ctx context.Context, request CaptureRequ
 			return err
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		reference := sourceReference(source)
+		reference := sourceReference(source, request.Author)
+		root, _ := s.root(request.Workspace)
+		sourcePath, err := safeKnowledgePath(root, reference.Path)
+		if err != nil {
+			return err
+		}
+		previous := map[string]any{}
+		prior, err := os.ReadFile(sourcePath)
+		if err == nil {
+			previous, err = Frontmatter(string(prior))
+			if err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if priorHash, ok := previous["x-lore-content-hash"].(string); ok && priorHash != coreHash(source.Content) {
+			return invalidKnowledge("Source revision already observed with different content")
+		}
+		if value, ok := previous["x-lore-source"]; ok {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			var retained SourceReference
+			if err := json.Unmarshal(encoded, &retained); err != nil {
+				return err
+			}
+			if retained.Author != "" {
+				if reference.Author != "" && reference.Author != retained.Author {
+					return invalidKnowledge("Source revision author is immutable; retain its original attribution")
+				}
+				reference.Author = retained.Author
+			}
+		}
+
 		records := make([]KnowledgeRecord, 0, len(drafts))
 		seen := map[string]bool{}
 		for _, d := range drafts {
@@ -610,6 +669,20 @@ func (s *KnowledgeStore) PublishContext(ctx context.Context, request CaptureRequ
 				records[index] = prior
 				continue
 			}
+			if len(r.Corrects) > 0 {
+				old, ok := current(r.Corrects[0])
+				if !ok || old.ID == r.ID || old.Kind != r.Kind || old.Project != r.Project || old.Scope != r.Scope {
+					return invalidKnowledge("Correction must match an existing record's kind/project/scope")
+				}
+				if old.CorrectedBy != "" {
+					return invalidKnowledge("Correct the latest correction rather than branching an older record")
+				}
+				if old.Kind == "decision" && (old.DecisionState == "superseded" || old.DecisionState == "revoked" || old.SupersededBy != "" || old.RevokedBy != "") {
+					return invalidKnowledge("Correction cannot revive a retired decision; correct its current successor")
+				}
+				old.CorrectedBy = r.ID
+				updates[old.ID] = old
+			}
 			for _, id := range r.Revokes {
 				old, ok := current(id)
 				if !ok || old.Kind != "decision" || old.Project != r.Project || old.Scope != r.Scope {
@@ -618,7 +691,7 @@ func (s *KnowledgeStore) PublishContext(ctx context.Context, request CaptureRequ
 				if !withdrawalLanguage.MatchString(r.AcceptanceEvidence) {
 					return invalidKnowledge("Explicit revocation evidence required")
 				}
-				if old.DecisionState != "accepted" || old.SupersededBy != "" || old.RevokedBy != "" {
+				if old.DecisionState != "accepted" || old.SupersededBy != "" || old.RevokedBy != "" || old.CorrectedBy != "" {
 					return invalidKnowledge("Revocation target must be a current accepted decision")
 				}
 				old.DecisionState = "revoked"
@@ -637,31 +710,13 @@ func (s *KnowledgeStore) PublishContext(ctx context.Context, request CaptureRequ
 				if !replacement {
 					return invalidKnowledge("Explicit replacement evidence required in retained evidence")
 				}
-				if old.DecisionState != "accepted" || old.SupersededBy != "" {
+				if old.DecisionState != "accepted" || old.SupersededBy != "" || old.CorrectedBy != "" {
 					return invalidKnowledge("Decision already replaced or not accepted")
 				}
 				old.DecisionState = "superseded"
 				old.SupersededBy = r.ID
 				updates[id] = old
 			}
-		}
-		root, _ := s.root(request.Workspace)
-		sourcePath, err := safeKnowledgePath(root, reference.Path)
-		if err != nil {
-			return err
-		}
-		previous := map[string]any{}
-		prior, err := os.ReadFile(sourcePath)
-		if err == nil {
-			previous, err = Frontmatter(string(prior))
-			if err != nil {
-				return err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if priorHash, ok := previous["x-lore-content-hash"].(string); ok && priorHash != coreHash(source.Content) {
-			return invalidKnowledge("Source revision already observed with different content")
 		}
 		excerpts := []string{}
 		if previousExcerpts, ok := previous["x-lore-excerpts"].([]any); ok {
@@ -728,15 +783,23 @@ func (s *KnowledgeStore) PublishContext(ctx context.Context, request CaptureRequ
 			}
 			files = append(files, publicationFile{Path: r.Path, Content: text})
 		}
-		links := []string{}
-		for _, r := range final {
-			links = append(links, fmt.Sprintf("- [%s](/%s) — %s", r.Title, r.Path, r.Kind))
-		}
-		index, err := Document(map[string]any{"okf_version": "0.3", "title": "Lore: " + request.Workspace}, "# Knowledge\n\n"+strings.Join(links, "\n"))
+		documents, err := inspectDocuments(root)
 		if err != nil {
 			return err
 		}
-		files = append(files, publicationFile{Path: "index.md", Content: index})
+		documents[reference.Path] = inspectedDocument{entry: InspectedSource{Source: reference, Excerpts: excerpts}, body: source.Content, original: source.Retention == "original"}
+		viewRecords := recordsWithFreshness(append([]KnowledgeRecord{}, final...), documents)
+		viewFiles, err := buildWikiFiles(request.Workspace, viewRecords)
+		if err != nil {
+			return err
+		}
+		files = append(files, viewFiles...)
+		sourceView, err := buildSourceWikiFile(documents)
+		if err != nil {
+			return err
+		}
+		files = append(files, sourceView)
+
 		if err = ctx.Err(); err != nil {
 			return err
 		}
@@ -804,7 +867,7 @@ func (s *KnowledgeStore) SetSourceAvailabilityContext(ctx context.Context, works
 			return err
 		}
 		files := []publicationFile{}
-		for _, record := range records {
+		for index, record := range records {
 			changed := false
 			if record.Source.Resource == resource {
 				record.Source.Availability = availability
@@ -817,6 +880,7 @@ func (s *KnowledgeStore) SetSourceAvailabilityContext(ctx context.Context, works
 				}
 			}
 			if changed {
+				records[index] = record
 				text, err := s.recordFile(workspace, record)
 				if err != nil {
 					return err
@@ -858,13 +922,34 @@ func (s *KnowledgeStore) SetSourceAvailabilityContext(ctx context.Context, works
 					continue
 				}
 				source["availability"] = availability
-				text, err := Document(metadata, body)
+				text, err := Document(metadata, strings.TrimSuffix(body, "\n"))
 				if err != nil {
 					return err
 				}
 				files = append(files, publicationFile{Path: relative, Content: text})
 			}
 		}
+		documents, err := inspectDocuments(root)
+		if err != nil {
+			return err
+		}
+		for path, document := range documents {
+			if document.entry.Source.Resource == resource {
+				document.entry.Source.Availability = availability
+				documents[path] = document
+			}
+		}
+		viewRecords := recordsWithFreshness(records, documents)
+		views, err := buildWikiFiles(workspace, viewRecords)
+		if err != nil {
+			return err
+		}
+		files = append(files, views...)
+		sourceView, err := buildSourceWikiFile(documents)
+		if err != nil {
+			return err
+		}
+		files = append(files, sourceView)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -884,8 +969,9 @@ func (s *KnowledgeStore) History(workspace, id string) ([]KnowledgeRecord, error
 	for changed {
 		changed = false
 		for _, r := range all {
-			related := append([]string{r.ID, r.SupersededBy, r.RevokedBy}, r.Supersedes...)
+			related := append([]string{r.ID, r.SupersededBy, r.RevokedBy, r.CorrectedBy}, r.Supersedes...)
 			related = append(related, r.Revokes...)
+			related = append(related, r.Corrects...)
 			linked := false
 			for _, id := range related {
 				linked = linked || ids[id]
@@ -937,7 +1023,7 @@ func (s *KnowledgeStore) Context(options ContextOptions) (ContextResult, error) 
 		return result, err
 	}
 	selected := []KnowledgeRecord{}
-	terms := regexp.MustCompile(`[^\pL\pN_]+`).Split(strings.ToLower(options.Task), -1)
+
 	for _, r := range all {
 		if options.Project != "" && r.Project != options.Project {
 			continue
@@ -961,32 +1047,17 @@ func (s *KnowledgeStore) Context(options ContextOptions) (ContextResult, error) 
 				}
 			}
 		}
-		if !options.IncludeHistory && (r.DecisionState == "superseded" || r.DecisionState == "revoked") {
+		if !options.IncludeHistory && (r.CorrectedBy != "" || r.DecisionState == "superseded" || r.DecisionState == "revoked") {
 			continue
 		}
-		if options.Task != "" {
-			match := false
-			haystack := strings.ToLower(r.Title + " " + r.Body + " " + r.Scope)
-			for _, term := range terms {
-				if term != "" && strings.Contains(haystack, term) {
-					match = true
-				}
-			}
-			if !match {
-				continue
-			}
-		}
+
 		selected = append(selected, r)
 	}
-	sort.SliceStable(selected, func(i, j int) bool {
-		a, b := selected[i], selected[j]
-		if (a.DecisionState == "proposed") != (b.DecisionState == "proposed") {
-			return b.DecisionState == "proposed"
-		}
-		return a.ID < b.ID
-	})
+	selected = RankKnowledge(selected, options.Task)
+
 	chunks := []string{}
 	used := 0
+	changedReturned := 0
 	limit := budget * 4
 	for _, r := range selected {
 		conflicts := append([]string{}, r.ConflictsWith...)
@@ -997,6 +1068,17 @@ func (s *KnowledgeStore) Context(options ContextOptions) (ContextResult, error) 
 		}
 		conflicts = uniqueStrings(conflicts)
 		label := ""
+		if len(r.Corrects) > 0 {
+			label += " — CORRECTION of " + strings.Join(r.Corrects, ", ")
+		}
+		changed := r.Source.Freshness == "changed"
+		for _, a := range r.AdditionalSources {
+			changed = changed || a.Source.Freshness == "changed"
+		}
+		if changed {
+			label += " — NEEDS REVIEW: source changed"
+		}
+
 		if r.DecisionState == "proposed" {
 			label += " — PROPOSED"
 		}
@@ -1008,14 +1090,24 @@ func (s *KnowledgeStore) Context(options ContextOptions) (ContextResult, error) 
 			state = r.Kind
 		}
 		section := fmt.Sprintf("### %s [%s]%s\n%s\nState: %s; verification: unverified; evidence: %s.\nCitation: [%s](/%s), revision %s; [record](/%s)\n", r.Title, r.ID, label, r.Body, state, r.Source.Availability, r.Source.Title, r.Source.Path, r.Source.Revision, r.Path)
+		section += "Source freshness: " + r.Source.Freshness + " (relative to retained observations, not a live check).\n"
+		if r.Source.Freshness == "changed" && r.Source.LatestRevision != "" {
+			section += "Latest observed revision: " + r.Source.LatestRevision + ", at " + r.Source.LatestObservedAt + ".\n"
+		}
+		if r.CorrectionReason != "" {
+			section += "Correction reason: " + r.CorrectionReason + ".\n"
+		}
+		if r.Source.Author != "" {
+			section += "Contribution author: " + r.Source.Author + ".\n"
+		}
 		for _, a := range r.AdditionalSources {
-			section += fmt.Sprintf("Additional citation: [%s](/%s), revision %s; evidence: %s.\n", a.Source.Title, a.Source.Path, a.Source.Revision, a.Source.Availability)
+			section += fmt.Sprintf("Additional citation: [%s](/%s), revision %s; evidence: %s; freshness: %s.\n", a.Source.Title, a.Source.Path, a.Source.Revision, a.Source.Availability, a.Source.Freshness)
 			for _, e := range a.Evidence {
-				section += "> " + e.Quote + "\n"
+				section += "> " + strings.ReplaceAll(e.Quote, "\n", "\n> ") + "\n"
 			}
 		}
 		for _, e := range r.Evidence {
-			section += "> " + e.Quote + "\n"
+			section += "> " + strings.ReplaceAll(e.Quote, "\n", "\n> ") + "\n"
 		}
 		size := utf8.RuneCountInString(section)
 		separator := 0
@@ -1028,6 +1120,12 @@ func (s *KnowledgeStore) Context(options ContextOptions) (ContextResult, error) 
 		used += size + separator
 		chunks = append(chunks, section)
 		result.Records = append(result.Records, r)
+		if changed {
+			changedReturned++
+		}
+	}
+	if changedReturned > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("%d returned records cite changed source revisions and need review; this does not revoke or replace their claims. Freshness reflects retained observations, not a live check.", changedReturned))
 	}
 	result.Markdown = strings.Join(chunks, "\n")
 	result.ApproximateTokens = (used + 3) / 4

@@ -22,6 +22,8 @@ Native default locations:
 
 Restart the agent after installation. Inspect its native hooks/settings UI and complete any native trust review. Lore does not bypass hook trust. Antigravity's `/hooks` command lists loaded hooks. `lore agent status --agent codex` reports configuration presence, not proof of native trust or a live integration. Antigravity does not load hooks from `~/.gemini/antigravity-cli/settings.json`.
 
+Startup context includes pending, processing and failed capture counts, connector failures, and active hook diagnostics. These warnings describe gaps in the last published knowledge; they do not cause a provider crawl or model invocation. `lore agent status --agent codex` and `lore doctor --json` show recent hook attempts, the last successful attempt, and sanitized failure labels. A successful attempt clears its active error while retaining the failure count and last failure time. Diagnostics contain no native payload, transcript text, raw error or transcript path, and retain at most 128 agent/event/workspace/project bindings. Settings presence alone still does not establish native trust or prove a hook has run.
+
 ## Capture and provenance
 
 Codex reads `response_item` user/assistant messages and verifies `session_meta.cwd`. Claude reads native user/assistant message content, ignores tool results and sidechains, and verifies recorded cwd. Antigravity reads native `USER_INPUT`/`USER_EXPLICIT` and `PLANNER_RESPONSE`/`MODEL` entries; its native log lacks cwd, so the hook binds its cwd into the reader arguments. System messages, summaries, tools, and duplicate event renderings are excluded. Assistant statements remain assistant statements; they do not become evidence of user acceptance.

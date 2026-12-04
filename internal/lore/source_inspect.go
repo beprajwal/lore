@@ -298,11 +298,14 @@ func fetchInspectedSource(ctx context.Context, home, workspace, project, recordI
 		return "", err
 	}
 	var fallback *CaptureJob
+	fallbackReaders := map[string]bool{}
 	for _, job := range jobs {
 		resource, e := inspectURLSelector(job.Request.Source.Resource)
 		if e != nil || job.Request.Workspace != workspace || resource != source.Resource || len(job.Request.Source.Reader) == 0 {
 			continue
 		}
+		encodedReader, _ := json.Marshal(job.Request.Source.Reader)
+		fallbackReaders[string(encodedReader)] = true
 		if fallback == nil || job.State == "done" || fallback.State != "done" {
 			copy := job
 			fallback = &copy
@@ -319,54 +322,48 @@ func fetchInspectedSource(ctx context.Context, home, workspace, project, recordI
 			break
 		}
 	}
+	if len(input.Reader) == 0 && len(fallbackReaders) > 1 {
+		return "", errors.New("ambiguous queued readers for this source; select a specific supporting record or capture with an explicit reader")
+	}
 	if len(input.Reader) == 0 && fallback != nil {
 		input.Reader = append([]string{}, fallback.Request.Source.Reader...)
 		*warnings = append(*warnings, "No queued reader was linked to this exact record; using the matching source's retained reader configuration.")
 	}
+	// Explicit queued readers preserve the original account, comments/transcript
+	// projection, and native agent range guards. Never replace them by config order.
+	if len(input.Reader) > 0 {
+		resolved, err := ResolveSource(ctx, input, config)
+		if err != nil {
+			return "", err
+		}
+		return resolved.Content, nil
+	}
 	provider := inspectionProvider(source.Resource)
 	if provider != "" {
 		access := ProviderAccess{}
-		matched := false
-		// Prefer the narrow project binding over a workspace-wide provider binding.
+		selectedKey := ""
 		for _, exactProject := range []bool{true, false} {
-			if matched {
-				break
-			}
 			for _, connector := range config.Connectors {
-				if (connector.Project == project && project != "") != exactProject {
+				if (connector.Project == project && project != "") != exactProject || !inspectConnectorMatches(connector, provider, workspace, project, source.Resource) {
 					continue
 				}
-				if inspectConnectorMatches(connector, provider, workspace, project, source.Resource) {
-					access, err = ParseProviderAccess(connector.ReaderOptions)
-					if err != nil {
-						return "", err
-					}
-					matched = true
-					break
+				candidate, err := ParseProviderAccess(connector.ReaderOptions)
+				if err != nil {
+					return "", err
 				}
+				encoded, _ := json.Marshal(candidate)
+				key := string(encoded)
+				if selectedKey != "" && selectedKey != key {
+					return "", errors.New("ambiguous provider access configurations for this source; capture with an explicit reader to select its account and projection")
+				}
+				access = candidate
+				selectedKey = key
+			}
+			if selectedKey != "" {
+				break
 			}
 		}
-		if !matched {
-			for i, arg := range input.Reader {
-				if arg == "--options" && i+1 < len(input.Reader) {
-					native := false
-					for _, part := range input.Reader[:i] {
-						if part == "read-"+provider {
-							native = true
-							break
-						}
-					}
-					if native {
-						access, err = ParseProviderAccess(json.RawMessage(input.Reader[i+1]))
-						if err != nil {
-							return "", err
-						}
-					}
-					break
-				}
-			}
-		}
-		output, err := ReadProvider(ctx, provider, SourceInput{Kind: source.Kind, Resource: source.Resource, Title: source.Title, Retention: "reference"}, access)
+		output, err := ReadProvider(ctx, provider, input, access)
 		if err != nil {
 			return "", err
 		}

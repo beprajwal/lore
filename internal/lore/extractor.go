@@ -20,7 +20,7 @@ func ExtractRecords(ctx context.Context, request CaptureRequest, source Resolved
 	reduced := make([]map[string]any, 0)
 	known := map[string]bool{}
 	remaining := 256 * 1024
-	for _, record := range existing {
+	for _, record := range SelectReconciliationCandidates(existing, request.Project, source, 100) {
 		item := map[string]any{"id": record.ID, "title": record.Title, "body": record.Body, "kind": record.Kind}
 		if record.DecisionState != "" {
 			item["decisionState"] = record.DecisionState

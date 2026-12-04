@@ -22,12 +22,20 @@ type AgentHookResult struct {
 
 // HookAgent performs no inference. Start retrieves existing context; stop enqueues
 // a deferred native reader. Both are scoped to an explicit repository allowlist.
-func HookAgent(ctx context.Context, home string, options AgentHookOptions) (AgentHookResult, error) {
-	var result AgentHookResult
+func HookAgent(ctx context.Context, home string, options AgentHookOptions) (result AgentHookResult, retErr error) {
 	if os.Getenv("LORE_EXTRACTOR") == "1" {
 		result.Skipped = true
 		return result, nil
 	}
+	defer func() {
+		if (result.Skipped && result.JobID == "") || !validAgentDiagnostic(options) {
+			return
+		}
+		// An unchanged, verified range with an existing receipt is a successful
+		// hook attempt. Scope/idle/recursion skips must not clear prior failures.
+		// Failure to write diagnostics must not invalidate an already durable capture.
+		_ = saveAgentHookDiagnostic(home, options, retErr)
+	}()
 	if options.Agent != "codex" && options.Agent != "claude" && options.Agent != "antigravity" {
 		return result, errors.New("unknown agent")
 	}
@@ -43,6 +51,29 @@ func HookAgent(ctx context.Context, home string, options AgentHookOptions) (Agen
 			return result, err
 		}
 		result.Context = context.Markdown
+		runtime, err := NewRuntime(home)
+		if err != nil {
+			result.Context += "\n\nWarning: Runtime status unavailable; context may be outdated. Inspect lore doctor."
+			return result, err
+		}
+		status, statusErr := runtime.Status()
+		runtime.Close()
+		if statusErr != nil {
+			result.Context += "\n\nWarning: Runtime status unavailable; context may be outdated. Inspect lore doctor."
+			return result, statusErr
+		}
+		// A recovered start hook should not re-inject its own previous failure.
+		active := status.HookErrors[:0]
+		for _, diagnostic := range status.HookErrors {
+			if diagnostic.Agent == options.Agent && diagnostic.Event == options.Event && diagnostic.Workspace == options.Workspace && diagnostic.Project == options.Project {
+				continue
+			}
+			active = append(active, diagnostic)
+		}
+		status.HookErrors = active
+		for _, warning := range RuntimeWarnings(status) {
+			result.Context += "\n\nWarning: " + warning
+		}
 		return result, nil
 	}
 	if options.Event != "stop" {

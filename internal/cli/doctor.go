@@ -18,7 +18,8 @@ func doctor(ctx context.Context, home string, out io.Writer) error {
 		return err
 	}
 	defer r.Close()
-	status, err := r.Status()
+	status, statusErr := r.Status()
+	diagnostics, err := r.AgentHookDiagnostics("")
 	if err != nil {
 		return err
 	}
@@ -36,5 +37,9 @@ func doctor(ctx context.Context, home string, out io.Writer) error {
 			hooks[agent] = s
 		}
 	}
-	return writeJSON(out, map[string]any{"home": home, "runtime": status, "binaries": binaries, "hooks": hooks, "slackTokenAvailable": os.Getenv("LORE_SLACK_TOKEN") != "" || os.Getenv("SLACK_TOKEN") != "", "granolaAuthentication": "owned by configured OAuth/MCP bridge; not checked by doctor", "config": filepath.Join(home, "config.json")})
+	result := map[string]any{"home": home, "runtime": status, "hookDiagnostics": diagnostics, "binaries": binaries, "hooks": hooks, "slackTokenAvailable": os.Getenv("LORE_SLACK_TOKEN") != "" || os.Getenv("SLACK_TOKEN") != "", "granolaAuthentication": "owned by configured OAuth/MCP bridge; not checked by doctor", "config": filepath.Join(home, "config.json")}
+	if statusErr != nil {
+		result["runtimeError"] = "Runtime status unavailable; validate config.json. Other local diagnostics remain available."
+	}
+	return writeJSON(out, result)
 }

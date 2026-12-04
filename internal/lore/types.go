@@ -21,6 +21,8 @@ type Evidence struct {
 	Locator string `json:"locator,omitempty" yaml:"locator,omitempty"`
 }
 type RecordDraft struct {
+	Corrects           []string   `json:"corrects,omitempty" yaml:"corrects,omitempty"`
+	CorrectionReason   string     `json:"correctionReason,omitempty" yaml:"correctionReason,omitempty"`
 	ID                 string     `json:"id,omitempty" yaml:"id,omitempty"`
 	Kind               string     `json:"kind" yaml:"kind"`
 	Title              string     `json:"title" yaml:"title"`
@@ -57,6 +59,10 @@ type ResolvedSource struct {
 	Retention        string `json:"retention" yaml:"retention"`
 }
 type SourceReference struct {
+	Author           string `json:"author,omitempty" yaml:"author,omitempty"`
+	Freshness        string `json:"freshness,omitempty" yaml:"freshness,omitempty"`
+	LatestRevision   string `json:"latestRevision,omitempty" yaml:"latestRevision,omitempty"`
+	LatestObservedAt string `json:"latestObservedAt,omitempty" yaml:"latestObservedAt,omitempty"`
 	ID               string `json:"id" yaml:"id"`
 	Kind             string `json:"kind" yaml:"kind"`
 	Resource         string `json:"resource" yaml:"resource"`
@@ -74,6 +80,7 @@ type SourceContribution struct {
 	Evidence []Evidence      `json:"evidence" yaml:"evidence"`
 }
 type KnowledgeRecord struct {
+	CorrectedBy       string `json:"correctedBy,omitempty" yaml:"correctedBy,omitempty"`
 	RecordDraft       `yaml:",inline"`
 	Path              string               `json:"path" yaml:"path"`
 	Workspace         string               `json:"workspace" yaml:"workspace"`
@@ -177,10 +184,11 @@ type WatchStatus struct {
 	Availability string `json:"availability"`
 }
 type RuntimeStatus struct {
-	Home       string            `json:"home"`
-	Jobs       []JobCount        `json:"jobs"`
-	Watches    []WatchStatus     `json:"watches"`
-	Connectors []ConnectorStatus `json:"connectors,omitempty"`
+	Home       string                `json:"home"`
+	Jobs       []JobCount            `json:"jobs"`
+	Watches    []WatchStatus         `json:"watches"`
+	Connectors []ConnectorStatus     `json:"connectors,omitempty"`
+	HookErrors []AgentHookDiagnostic `json:"hookErrors,omitempty"`
 }
 type BundleValidation struct {
 	Version  string   `json:"version"`

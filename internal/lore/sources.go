@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
@@ -228,12 +232,29 @@ func ResolveSource(ctx context.Context, input SourceInput, config LoreConfig) (R
 		if err != nil {
 			return ResolvedSource{}, err
 		}
+		if err = validateTextBytes([]byte(content)); err != nil {
+			return ResolvedSource{}, err
+		}
 	} else if input.Kind == "url" {
+		if err := unsupportedAppURL(resource); err != nil {
+			return ResolvedSource{}, err
+		}
 		request, e := http.NewRequestWithContext(ctx, http.MethodGet, resource, nil)
 		if e != nil {
 			return ResolvedSource{}, e
 		}
-		client := &http.Client{Timeout: config.CommandTimeout()}
+		client := &http.Client{Timeout: config.CommandTimeout(), CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("source exceeded redirect limit")
+			}
+			if err := unsupportedAppURL(req.URL.String()); err != nil {
+				return err
+			}
+			if inspectionProvider(req.URL.String()) != "" {
+				return errors.New("source redirects to an authenticated provider; capture its direct supported link")
+			}
+			return nil
+		}}
 		response, e := client.Do(request)
 		if e != nil {
 			return ResolvedSource{}, e
@@ -242,10 +263,22 @@ func ResolveSource(ctx context.Context, input SourceInput, config LoreConfig) (R
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			return ResolvedSource{}, fmt.Errorf("source unavailable: HTTP %d", response.StatusCode)
 		}
-		content, err = limitedRead(response.Body, MaxSourceBytes)
-		if err != nil {
-			return ResolvedSource{}, err
+		data, e := io.ReadAll(io.LimitReader(response.Body, MaxSourceBytes+1))
+		if e != nil {
+			return ResolvedSource{}, e
 		}
+		if len(data) > MaxSourceBytes {
+			return ResolvedSource{}, errors.New("source exceeds size limit")
+		}
+		projected, pageTitle, e := readHTTPText(data, response.Header.Get("Content-Type"), response.Request)
+		if e != nil {
+			return ResolvedSource{}, e
+		}
+		if title == "" {
+			title = pageTitle
+		}
+		// Retain the readable projection, not executable website markup.
+		content = projected
 		providerRevision = response.Header.Get("ETag")
 	} else {
 		return ResolvedSource{}, errors.New("note content is required")
@@ -276,4 +309,205 @@ func ResolveSource(ctx context.Context, input SourceInput, config LoreConfig) (R
 }
 func validSourceKind(kind string) bool {
 	return kind == "note" || kind == "file" || kind == "url" || kind == "session"
+}
+
+func unsupportedAppURL(resource string) error {
+	u, err := url.Parse(resource)
+	if err != nil {
+		return err
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "claude.ai" || strings.HasSuffix(host, ".claude.ai") || host == "claudeusercontent.com" || strings.HasSuffix(host, ".claudeusercontent.com") {
+		return errors.New("Claude artifact/chat links require an authorized export or explicit reader; export readable text or forward the content with its source URL, author and discussion context as an original note")
+	}
+	return nil
+}
+func validateTextBytes(data []byte) error {
+	kind := http.DetectContentType(data)
+	if bytes.HasPrefix(data, []byte("%PDF-")) || bytes.HasPrefix(data, []byte("PK\x03\x04")) || strings.HasPrefix(kind, "image/") || strings.HasPrefix(kind, "audio/") || strings.HasPrefix(kind, "video/") || kind == "application/octet-stream" {
+		return errors.New("source is a binary or unsupported document; export readable UTF-8 text or configure an explicit text converter reader")
+	}
+	if !utf8.Valid(data) {
+		return errors.New("source is not UTF-8 text; configure a text reader")
+	}
+	for _, r := range string(data) {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return errors.New("source contains binary control bytes; configure a text converter reader")
+		}
+	}
+	return nil
+}
+func readHTTPText(data []byte, contentType string, request *http.Request) (string, string, error) {
+	mediaType := ""
+	if contentType != "" {
+		var err error
+		mediaType, _, err = mime.ParseMediaType(contentType)
+		if err != nil {
+			return "", "", errors.New("source has an invalid content type")
+		}
+	}
+	if mediaType == "" {
+		mediaType, _, _ = mime.ParseMediaType(http.DetectContentType(data))
+	}
+	isHTML := mediaType == "text/html" || mediaType == "application/xhtml+xml"
+	if !isHTML && !strings.HasPrefix(mediaType, "text/") && mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") && mediaType != "application/xml" && !strings.HasSuffix(mediaType, "+xml") && mediaType != "application/javascript" {
+		return "", "", errors.New("source response is not a supported text format; export text or configure a text converter reader")
+	}
+	if isHTML && (bytes.HasPrefix(data, []byte("%PDF-")) || bytes.HasPrefix(data, []byte("PK\x03\x04")) || bytes.IndexByte(data, 0) >= 0 || strings.HasPrefix(http.DetectContentType(data), "image/")) {
+		return "", "", errors.New("source response contains binary data despite its HTML content type; configure a text converter reader")
+	}
+	if isHTML {
+		decoded, err := charset.NewReader(bytes.NewReader(data), contentType)
+		if err != nil {
+			return "", "", errors.New("source HTML character encoding unsupported")
+		}
+		text, err := limitedRead(decoded, MaxSourceBytes)
+		if err != nil {
+			return "", "", err
+		}
+		return publicHTMLText(text, request)
+	}
+	if err := validateTextBytes(data); err != nil {
+		return "", "", err
+	}
+	return string(data), "", nil
+}
+func publicHTMLText(source string, request *http.Request) (string, string, error) {
+	doc, err := html.Parse(strings.NewReader(source))
+	if err != nil {
+		return "", "", errors.New("cannot parse source HTML")
+	}
+	var article, main, body *html.Node
+	title := ""
+	nodes := 0
+	var locate func(*html.Node, int) error
+	locate = func(n *html.Node, depth int) error {
+		nodes++
+		if nodes > 100000 || depth > 128 {
+			return errors.New("source HTML structure exceeds bounds")
+		}
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "article":
+				if article == nil {
+					article = n
+				}
+			case "main":
+				if main == nil {
+					main = n
+				}
+			case "body":
+				body = n
+			case "title":
+				if n.FirstChild != nil {
+					title = n.FirstChild.Data
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if err := locate(c, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := locate(doc, 0); err != nil {
+		return "", "", err
+	}
+	selected := article
+	if selected == nil {
+		selected = main
+	}
+	if selected == nil {
+		selected = body
+	}
+	if selected == nil {
+		return "", "", errors.New("source HTML has no readable body; export text or configure an authorized reader")
+	}
+	var out strings.Builder
+	passwordForm := false
+	var projectionErr error
+	write := func(value string) {
+		if projectionErr != nil {
+			return
+		}
+		if out.Len()+len(value) > MaxSourceBytes {
+			projectionErr = errors.New("source HTML text exceeds bounds")
+			return
+		}
+		out.WriteString(value)
+	}
+	var visit func(*html.Node)
+	visit = func(n *html.Node) {
+		if projectionErr != nil {
+			return
+		}
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "script", "style", "noscript", "nav", "footer", "header", "aside", "template", "svg", "canvas":
+				return
+			case "input":
+				for _, a := range n.Attr {
+					if a.Key == "type" && strings.EqualFold(a.Val, "password") {
+						passwordForm = true
+					}
+				}
+				return
+			}
+			for _, a := range n.Attr {
+				if a.Key == "hidden" || (a.Key == "aria-hidden" && a.Val == "true") {
+					return
+				}
+			}
+			switch n.Data {
+			case "p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr", "td", "th", "section":
+				write("\n")
+			}
+		}
+		if n.Type == html.TextNode {
+			write(n.Data)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			visit(c)
+		}
+		if n.Type == html.ElementNode && n.Data == "a" {
+			for _, a := range n.Attr {
+				if a.Key == "href" {
+					link, e := url.Parse(a.Val)
+					if e == nil {
+						if request != nil {
+							link = request.URL.ResolveReference(link)
+						}
+						if (link.Scheme == "http" || link.Scheme == "https") && link.User == nil {
+							write(" (" + link.String() + ")")
+						}
+					}
+				}
+			}
+		}
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "p", "div", "li", "h1", "h2", "h3", "h4", "tr", "td", "th", "section":
+				write("\n")
+			}
+		}
+	}
+	visit(selected)
+	if projectionErr != nil {
+		return "", "", projectionErr
+	}
+	lines := []string{}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if v := strings.Join(strings.Fields(line), " "); v != "" {
+			lines = append(lines, v)
+		}
+	}
+	text := strings.Join(lines, "\n")
+	if text == "" || passwordForm {
+		return "", "", errors.New("source HTML is an empty application shell or sign-in form; export text or configure an authorized reader")
+	}
+	if len(text) > MaxSourceBytes {
+		return "", "", errors.New("source HTML text exceeds bounds")
+	}
+	return text, strings.TrimSpace(title), nil
 }
