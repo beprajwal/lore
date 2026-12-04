@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/beprajwal/lore/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* add native providers and agent hooks ([#3](https://github.com/beprajwal/lore/issues/3)) ([091c3c9](https://github.com/beprajwal/lore/commit/091c3c9509a496835cb3bf1c01bfcca9ac7464aa))
+* complete knowledge workflows ([#5](https://github.com/beprajwal/lore/issues/5)) ([081cbbe](https://github.com/beprajwal/lore/commit/081cbbef6b94c3cf400ac81e3158ed9715bfcf99))
+
 ## [0.2.0](https://github.com/beprajwal/lore/compare/v0.1.0...v0.2.0) (2026-12-03)
 
 
