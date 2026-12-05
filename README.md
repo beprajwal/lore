@@ -150,9 +150,8 @@ Context includes lifecycle labels, citations, access signals and backlog warning
 `lore validate --workspace work` checks Lore's [OKF 0.3 producer profile](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md). Format validity does not establish that a source or model claim is true.
 
 ```sh
-make test
-make check
-go test -race ./...
+make test   # fast tests, no race detector
+make check  # same checks as CI: gofmt, go vet, go test -race, CGO_ENABLED=0 build
 ```
 
 ## Wiki and queue inspection
