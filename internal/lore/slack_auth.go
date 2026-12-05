@@ -189,7 +189,7 @@ func SlackLogin(parent context.Context, options SlackLoginOptions) (SlackAuthSta
 		return SlackAuthStatus{}, errors.New("Slack authorization must return only a user token")
 	}
 	token := response.AuthedUser
-	granted, err := validateSlackScopes(strings.Split(token.Scope, ","))
+	granted, err := validateSlackGrantedScopes(strings.Split(token.Scope, ","))
 	if err != nil {
 		return SlackAuthStatus{}, err
 	}
@@ -269,6 +269,30 @@ func validateSlackScopes(scopes []string) ([]string, error) {
 	}
 	sort.Strings(result)
 	return result, nil
+}
+
+// Slack may include identify implicitly in a user-token grant, including on
+// refresh. It is authentication metadata, never an additional requested scope.
+// All other granted scopes must remain channel reads, with at least one present.
+func validateSlackGrantedScopes(scopes []string) ([]string, error) {
+	channelScopes := []string{}
+	identity := false
+	for _, scope := range scopes {
+		if scope == "identify" {
+			identity = true
+		} else {
+			channelScopes = append(channelScopes, scope)
+		}
+	}
+	granted, err := validateSlackScopes(channelScopes)
+	if err != nil {
+		return nil, err
+	}
+	if identity {
+		granted = append(granted, "identify")
+		sort.Strings(granted)
+	}
+	return granted, nil
 }
 func slackExpiry(seconds int64) (string, error) {
 	if seconds < 0 || seconds > 366*24*3600 {
@@ -412,7 +436,7 @@ func SlackCredentialToken(ctx context.Context, path, expectedWorkspace string) (
 			return errors.New("Slack refresh returned a different identity")
 		}
 		if next.Scope != "" {
-			credential.Scopes, err = validateSlackScopes(strings.Split(next.Scope, ","))
+			credential.Scopes, err = validateSlackGrantedScopes(strings.Split(next.Scope, ","))
 			if err != nil {
 				return err
 			}
@@ -532,7 +556,7 @@ func readSlackCredential(path string) (slackCredential, error) {
 	if err != nil || workspace != credential.WorkspaceURL {
 		return credential, errors.New("invalid Slack credential workspace")
 	}
-	if _, err = validateSlackScopes(credential.Scopes); err != nil {
+	if _, err = validateSlackGrantedScopes(credential.Scopes); err != nil {
 		return credential, err
 	}
 	if credential.ExpiresAt != "" {
