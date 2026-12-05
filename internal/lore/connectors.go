@@ -19,6 +19,10 @@ type ProviderAccess struct {
 	Command           []string `json:"command,omitempty"`
 	TokenEnv          string   `json:"tokenEnv,omitempty"`
 	CredentialFile    string   `json:"credentialFile,omitempty"`
+	Workspace         string   `json:"workspace,omitempty"`
+	OrganizationID    string   `json:"organizationID,omitempty"`
+	UserID            string   `json:"userID,omitempty"`
+	PageSize          int      `json:"pageSize,omitempty"`
 	TimeoutMs         int      `json:"timeoutMs,omitempty"`
 	MaxPages          int      `json:"maxPages,omitempty"`
 	IncludeTranscript bool     `json:"includeTranscript,omitempty"`
@@ -75,6 +79,8 @@ func ReadProvider(ctx context.Context, provider string, input SourceInput, a Pro
 		return GoogleReader(ctx, input, GoogleOptions{Binary: a.Binary, Timeout: a.timeout(), IncludeComments: a.IncludeComments})
 	case "github":
 		return ReadGitHub(ctx, input, GitHubOptions{Binary: a.Binary, Timeout: a.timeout()})
+	case "linear":
+		return ReadLinear(ctx, input, LinearOptions{Binary: a.Binary, Workspace: a.Workspace, OrganizationID: a.OrganizationID, UserID: a.UserID, Timeout: a.timeout(), MaxPages: a.MaxPages, PageSize: a.PageSize})
 	case "slack":
 		token := ""
 		if a.TokenEnv != "" {
@@ -119,6 +125,14 @@ func connectorDiscoverer(c ConnectorConfig, timeout time.Duration) (DiscoverFunc
 		}
 		return func(ctx context.Context) ([]DiscoveredSource, error) {
 			return DiscoverGitHub(ctx, options, GitHubOptions{Binary: a.Binary, Timeout: a.timeout()})
+		}, nil
+	case "linear":
+		var options LinearDiscoveryConfig
+		if err := decodeOptions(c.Options, &options); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) ([]DiscoveredSource, error) {
+			return DiscoverLinear(ctx, options, LinearOptions{Binary: a.Binary, Workspace: a.Workspace, OrganizationID: a.OrganizationID, UserID: a.UserID, Timeout: a.timeout(), MaxPages: a.MaxPages, PageSize: a.PageSize})
 		}, nil
 	case "slack":
 		var options SlackDiscoveryConfig

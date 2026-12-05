@@ -39,7 +39,7 @@ service print                        Print launchd plist; does not install
 install-agent --agent claude|codex|opencode|pi|antigravity --dest <directory>
 read-harness                         JSON reader protocol on stdin
 extract-ollama                       JSON extractor protocol on stdin
-read-google|read-github|read-slack|read-granola [--options JSON]
+read-google|read-github|read-slack|read-granola|read-linear [--options JSON]
 extract-codex                        Use the configured Codex CLI model
 sync [--connector <id> --baseline]    Discover and queue selected source revisions
 doctor [--json]                      Inspect local configuration and providers
@@ -57,7 +57,7 @@ var allowed = map[string][]string{
 	"init": {"--workspace"}, "capture": {"--workspace", "--project", "--stdin"}, "record": {"--workspace", "--project", "--stdin"},
 	"context": {"--workspace", "--project", "--task", "--budget", "--as-of", "--json"}, "history": {"--workspace", "--json"}, "validate": {"--workspace"}, "rebuild": {"--workspace"},
 	"status": {}, "process": {}, "daemon": {"--once"}, "retry": {}, "service": {}, "install-agent": {"--agent", "--dest"}, "read-harness": {}, "extract-ollama": {},
-	"read-google": {"--options"}, "read-github": {"--options"}, "read-slack": {"--options"}, "read-granola": {"--options"}, "extract-codex": {}, "sync": {"--connector", "--baseline"}, "doctor": {"--json"},
+	"read-google": {"--options"}, "read-github": {"--options"}, "read-slack": {"--options"}, "read-granola": {"--options"}, "read-linear": {"--options"}, "extract-codex": {}, "sync": {"--connector", "--baseline"}, "doctor": {"--json"},
 }
 
 func parse(args []string) (map[string]string, []string, error) {
@@ -241,7 +241,7 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return err
 	}
 	switch command {
-	case "read-google", "read-github", "read-slack", "read-granola":
+	case "read-google", "read-github", "read-slack", "read-granola", "read-linear":
 		var input lore.SourceInput
 		if err := readJSON(stdin, &input); err != nil {
 			return err
