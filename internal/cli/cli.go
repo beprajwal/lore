@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +36,7 @@ validate --workspace <name>           Check the OKF producer profile
 rebuild --workspace <name>            Regenerate project wiki and backlinks
 status | process | daemon [--once] | retry <id>
 jobs [id] [--state STATE --limit N --after ID]  Inspect queue without source bodies
-service print                        Print launchd plist; does not install
+service print [--format launchd|systemd]  Print launchd plist or systemd user unit; does not install
 install-agent --agent claude|codex|opencode|pi|antigravity --dest <directory>
 read-harness                         JSON reader protocol on stdin
 extract-ollama                       JSON extractor protocol on stdin
@@ -52,11 +53,11 @@ Duplicates return the existing job's actual state.
 `
 
 var booleans = map[string]bool{"--stdin": true, "--json": true, "--once": true, "--help": true, "--version": true, "--baseline": true}
-var values = map[string]bool{"--home": true, "--workspace": true, "--project": true, "--task": true, "--budget": true, "--as-of": true, "--agent": true, "--dest": true, "--options": true, "--connector": true}
+var values = map[string]bool{"--home": true, "--workspace": true, "--project": true, "--task": true, "--budget": true, "--as-of": true, "--agent": true, "--dest": true, "--options": true, "--connector": true, "--format": true}
 var allowed = map[string][]string{
 	"init": {"--workspace"}, "capture": {"--workspace", "--project", "--stdin"}, "record": {"--workspace", "--project", "--stdin"},
 	"context": {"--workspace", "--project", "--task", "--budget", "--as-of", "--json"}, "history": {"--workspace", "--json"}, "validate": {"--workspace"}, "rebuild": {"--workspace"},
-	"status": {}, "process": {}, "daemon": {"--once"}, "retry": {}, "service": {}, "install-agent": {"--agent", "--dest"}, "read-harness": {}, "extract-ollama": {},
+	"status": {}, "process": {}, "daemon": {"--once"}, "retry": {}, "service": {"--format"}, "install-agent": {"--agent", "--dest"}, "read-harness": {}, "extract-ollama": {},
 	"read-google": {"--options"}, "read-github": {"--options"}, "read-slack": {"--options"}, "read-granola": {"--options"}, "read-linear": {"--options"}, "extract-codex": {}, "sync": {"--connector", "--baseline"}, "doctor": {"--json"},
 }
 
@@ -283,13 +284,27 @@ func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return writeJSON(stdout, result)
 	case "service":
 		if len(pos) != 1 || pos[0] != "print" {
-			return errors.New("usage: lore service print")
+			return errors.New("usage: lore service print [--format launchd|systemd]")
+		}
+		format := opts["--format"]
+		if format == "" {
+			format = "launchd"
+			if runtime.GOOS == "linux" {
+				format = "systemd"
+			}
+		}
+		if format != "launchd" && format != "systemd" {
+			return fmt.Errorf("unknown service format %q; usage: lore service print [--format launchd|systemd]", format)
 		}
 		exe, e := os.Executable()
 		if e != nil {
 			return e
 		}
-		_, e = io.WriteString(stdout, lore.BuildLaunchdPlist(home, exe))
+		if format == "systemd" {
+			_, e = io.WriteString(stdout, lore.BuildSystemdUnit(home, exe))
+		} else {
+			_, e = io.WriteString(stdout, lore.BuildLaunchdPlist(home, exe))
+		}
 		return e
 	case "read-harness":
 		var input lore.SourceInput

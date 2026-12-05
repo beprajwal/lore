@@ -108,7 +108,7 @@ A connector's source scope and reader configuration are bound to its ID. Use a n
 
 `watches` monitor explicit source resources: `{ "id":"design", "workspace":"work", "source":{"kind":"file","resource":"/absolute/design.md"} }`. Readers and custom discovery programs communicate through bounded JSON on stdin/stdout. A reader returns `{content,title?,revision?}`. A custom discovery program returns metadata-only `DiscoveredSource[]`; source-selected executable commands are ignored in favor of the configured reader. Programs are invoked as argv without a shell.
 
-`service print` prints a macOS launchd definition for the native daemon. It does not install or start it. Set the service environment for authenticated provider CLIs, then install the definition through the machine's service manager. On Linux, run the same `lore --home PATH daemon` command through the preferred service manager.
+`service print [--format launchd|systemd]` prints a service definition for the native daemon: a launchd plist (the default on macOS) or a systemd user unit (the default on Linux, meant for `~/.config/systemd/user/lore.service`). It does not install or start anything. Set the service environment for authenticated provider CLIs, then install the definition through the machine's service manager; for systemd, save the output and run `systemctl --user enable --now lore.service`.
 
 ## Agent hooks and commands
 
