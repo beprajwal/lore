@@ -150,6 +150,16 @@ func canonicalURL(resource string) (string, error) {
 		return "", err
 	}
 	u.RawPath = escaped
+	// Linear titles and project names are mutable URL decorations. Keep one
+	// source identity across renames while the reader retains the provider URL.
+	if u.Host == "linear.app" && u.Scheme == "https" {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 3 {
+			if linear, e := parseLinearResource(u.String(), LinearOptions{Workspace: parts[0]}); e == nil {
+				return linear.canonical, nil
+			}
+		}
+	}
 	return u.String(), nil
 }
 func ResolveSource(ctx context.Context, input SourceInput, config LoreConfig) (ResolvedSource, error) {

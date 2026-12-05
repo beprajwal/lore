@@ -40,7 +40,7 @@ func validateConnector(c ConnectorConfig) error {
 		return err
 	}
 	switch c.Provider {
-	case "google", "github", "slack", "granola", "agents", "custom":
+	case "google", "github", "slack", "granola", "linear", "agents", "custom":
 	default:
 		return errors.New("unsupported connector provider")
 	}

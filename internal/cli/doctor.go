@@ -24,7 +24,7 @@ func doctor(ctx context.Context, home string, out io.Writer) error {
 		return err
 	}
 	binaries := map[string]bool{}
-	for _, name := range []string{"gws", "gh", "codex", "claude", "agy", "npx"} {
+	for _, name := range []string{"gws", "gh", "codex", "claude", "agy", "npx", "linear"} {
 		_, err := exec.LookPath(name)
 		binaries[name] = err == nil
 	}
@@ -38,6 +38,7 @@ func doctor(ctx context.Context, home string, out io.Writer) error {
 		}
 	}
 	result := map[string]any{"home": home, "runtime": status, "hookDiagnostics": diagnostics, "binaries": binaries, "hooks": hooks, "slackTokenAvailable": os.Getenv("LORE_SLACK_TOKEN") != "" || os.Getenv("SLACK_TOKEN") != "", "granolaAuthentication": "owned by configured OAuth/MCP bridge; not checked by doctor", "config": filepath.Join(home, "config.json")}
+	result["linearAuthentication"] = "owned by configured Linear CLI; not checked by doctor"
 	slackStatus, slackErr := lore.InspectSlackCredential(filepath.Join(home, "providers", "slack", "credentials.json"))
 	if slackErr == nil {
 		result["slackAuthentication"] = slackStatus

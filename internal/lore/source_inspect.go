@@ -241,6 +241,8 @@ func inspectionProvider(resource string) string {
 		return "google"
 	case "github.com", "www.github.com":
 		return "github"
+	case "linear.app", "www.linear.app":
+		return "linear"
 	case "notes.granola.ai", "app.granola.ai", "granola.ai", "www.granola.ai", "grano.la":
 		return "granola"
 	}
@@ -254,6 +256,17 @@ func inspectConnectorMatches(c ConnectorConfig, provider, workspace, project, re
 		return false
 	}
 	u, _ := url.Parse(resource)
+	if provider == "linear" {
+		var access struct {
+			Workspace string `json:"workspace"`
+		}
+		if json.Unmarshal(c.ReaderOptions, &access) == nil && access.Workspace != "" {
+			parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+			if len(parts) == 0 || parts[0] != access.Workspace {
+				return false
+			}
+		}
+	}
 	if provider == "slack" {
 		var options SlackDiscoveryConfig
 		if json.Unmarshal(c.Options, &options) == nil && options.WorkspaceURL != "" {
