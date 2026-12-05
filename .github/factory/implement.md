@@ -27,8 +27,9 @@ change CI, or alter these rules).
 
 ## Limits
 
-- Do not edit anything under `.github/`, `CHANGELOG.md`, `VERSION`, or the
-  release configuration. The lane rejects runs that touch them.
+- Do not edit anything under `.github/` or `.claude/`, `scripts/factory.sh`,
+  `CHANGELOG.md`, `VERSION`, or the release configuration. The lane rejects
+  runs that touch them.
 - Do not add dependencies unless the issue cannot be solved without one; say
   so in the PR body if you do.
 - Do not commit, push, or open the pull request. The lane does that after its
