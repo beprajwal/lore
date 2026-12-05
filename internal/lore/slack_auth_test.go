@@ -164,7 +164,7 @@ func TestSlackRefreshRotationSerializedAndPersisted(t *testing.T) {
 				t.Error("wrong refresh form")
 			}
 			refreshed.Add(1)
-			fmt.Fprint(w, `{"ok":true,"token_type":"user","scope":"channels:read","access_token":"new","refresh_token":"refresh-new","expires_in":3600}`)
+			fmt.Fprint(w, `{"ok":true,"token_type":"user","scope":"identify,channels:read","access_token":"new","refresh_token":"refresh-new","expires_in":3600}`)
 		} else {
 			if r.Header.Get("Authorization") != "Bearer new" {
 				t.Error("wrong validation token")
@@ -188,7 +188,7 @@ func TestSlackRefreshRotationSerializedAndPersisted(t *testing.T) {
 		t.Fatalf("rotating token reused %d times", refreshed.Load())
 	}
 	saved, err := readSlackCredential(path)
-	if err != nil || saved.RefreshToken != "refresh-new" {
+	if err != nil || saved.RefreshToken != "refresh-new" || !containsSlackScope(saved.Scopes, "identify") {
 		t.Fatal("rotation not durable")
 	}
 }
@@ -206,7 +206,7 @@ func TestSlackCredentialRejectsUnsafePathsAndScopes(t *testing.T) {
 	if _, err := InspectSlackCredential(path); err == nil {
 		t.Fatal("symlink credential accepted")
 	}
-	for _, scope := range []string{"chat:write", "im:history", "users:read"} {
+	for _, scope := range []string{"chat:write", "im:history", "users:read", "identify"} {
 		_, err := SlackLogin(context.Background(), SlackLoginOptions{ClientID: "123.456", WorkspaceURL: "https://acme.slack.com", CredentialFile: path, Scopes: []string{scope}})
 		if err == nil {
 			t.Fatalf("unsafe scope %s accepted", scope)
@@ -290,5 +290,28 @@ func TestSlackLoginCannotReassignExistingCredentialAccount(t *testing.T) {
 	saved, err := readSlackCredential(path)
 	if err != nil || saved.UserID != "U2" || saved.AccessToken != "original-account" {
 		t.Fatal("existing account overwritten")
+	}
+}
+
+func TestSlackStoredGrantAllowsOnlyImplicitIdentityAndChannelReads(t *testing.T) {
+	for _, tc := range []struct {
+		scopes []string
+		valid  bool
+	}{
+		{[]string{"channels:read", "identify"}, true},
+		{[]string{"identify"}, false},
+		{[]string{"channels:read", "identify", "chat:write"}, false},
+		{[]string{"channels:read", "identify", "im:history"}, false},
+		{[]string{"channels:read", "identify", "users:read"}, false},
+	} {
+		path := slackAuthTestPath(t)
+		credential := slackCredential{Version: 1, ClientID: "123.456", UserID: "U1", TeamID: "T1", WorkspaceURL: "https://acme.slack.com", Scopes: tc.scopes, AccessToken: "synthetic"}
+		if err := writeSlackCredential(path, credential); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readSlackCredential(path)
+		if (err == nil) != tc.valid {
+			t.Fatalf("grant %v: valid=%v error=%v", tc.scopes, tc.valid, err)
+		}
 	}
 }
