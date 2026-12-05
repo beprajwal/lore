@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/beprajwal/lore/compare/v0.5.1...v0.5.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **slack:** accept implicit identity grants ([#12](https://github.com/beprajwal/lore/issues/12)) ([6ae6203](https://github.com/beprajwal/lore/commit/6ae62038a371422e0450c36aa508cfb105b4f166))
+
 ## [0.5.1](https://github.com/beprajwal/lore/compare/v0.5.0...v0.5.1) (2026-12-05)
 
 
