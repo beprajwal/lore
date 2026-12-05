@@ -339,6 +339,84 @@ func TestRuntimeWatchesPersistCheckpointsAndAvailability(t *testing.T) {
 		}
 	}
 }
+func TestRuntimeDirectoryWatch(t *testing.T) {
+	home := t.TempDir()
+	inbox := filepath.Join(t.TempDir(), "inbox")
+	if err := os.Mkdir(inbox, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	os.WriteFile(outside, []byte("outside"), 0600)
+	os.WriteFile(filepath.Join(inbox, "a.md"), []byte("alpha"), 0600)
+	os.WriteFile(filepath.Join(inbox, "b.md"), []byte("beta"), 0600)
+	os.WriteFile(filepath.Join(inbox, ".hidden"), []byte("hidden"), 0600)
+	os.Mkdir(filepath.Join(inbox, "sub"), 0700)
+	os.WriteFile(filepath.Join(inbox, "sub", "c.md"), []byte("nested"), 0600)
+	os.Symlink(outside, filepath.Join(inbox, "link.md"))
+	missing := filepath.Join(t.TempDir(), "missing")
+	file := filepath.Join(t.TempDir(), "single")
+	os.WriteFile(file, []byte("single"), 0600)
+	runtimeWrite(t, filepath.Join(home, "config.json"), LoreConfig{Extractor: runtimeCommand(t, "valid"), Watches: []WatchConfig{
+		{ID: "gone", Workspace: "demo", Source: SourceInput{Kind: "directory", Resource: missing}},
+		{ID: "inbox", Workspace: "demo", Source: SourceInput{Kind: "directory", Resource: inbox}},
+		{ID: "single", Workspace: "demo", Source: SourceInput{Kind: "file", Resource: file}},
+	}})
+	r := runtimeOpen(t, home)
+	poll := func() {
+		t.Helper()
+		if err := r.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll()
+	if got := runtimeQueued(t, r); len(got) != 3 || got["a.md"] != 1 || got["b.md"] != 1 || got["single"] != 1 {
+		t.Fatalf("unexpected queued resources: %v", got)
+	}
+	poll()
+	if n := len(runtimeJobs(t, r)); n != 3 {
+		t.Fatalf("unchanged files re-queued: %d", n)
+	}
+	os.WriteFile(filepath.Join(inbox, "a.md"), []byte("alpha two"), 0600)
+	poll()
+	if got := runtimeQueued(t, r); got["a.md"] != 2 || got["b.md"] != 1 || got["single"] != 1 || len(got) != 3 {
+		t.Fatalf("edited file not queued as new revision: %v", got)
+	}
+	status, err := r.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	availability := map[string]string{}
+	for _, w := range status.Watches {
+		availability[w.ID] = w.Availability
+	}
+	if availability["gone"] != "unavailable" || availability["inbox"] != "available" || availability["single"] != "available" {
+		t.Fatalf("unexpected availability: %v", availability)
+	}
+}
+
+func TestRuntimeDirectoryWatchBoundsQueuePerPass(t *testing.T) {
+	home := t.TempDir()
+	inbox := t.TempDir()
+	total := maxDirectoryQueuePerPass + 5
+	for i := 0; i < total; i++ {
+		os.WriteFile(filepath.Join(inbox, fmt.Sprintf("f%03d.md", i)), []byte(fmt.Sprint("content ", i)), 0600)
+	}
+	runtimeWrite(t, filepath.Join(home, "config.json"), LoreConfig{Extractor: runtimeCommand(t, "valid"), Watches: []WatchConfig{{ID: "inbox", Workspace: "demo", Source: SourceInput{Kind: "directory", Resource: inbox}}}})
+	r := runtimeOpen(t, home)
+	if err := r.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(runtimeJobs(t, r)); n != maxDirectoryQueuePerPass {
+		t.Fatalf("first pass queued %d", n)
+	}
+	if err := r.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(runtimeJobs(t, r)); n != total {
+		t.Fatalf("overflow not picked up: %d", n)
+	}
+}
+
 func TestRuntimeExplicitNilSliceMeansSourceOnly(t *testing.T) {
 	home := t.TempDir()
 	r := runtimeOpen(t, home)

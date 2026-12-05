@@ -112,6 +112,7 @@ func (r *Runtime) initialize() error {
 	err := r.immediate(context.Background(), func(conn *sql.Conn) error {
 		_, err := conn.ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS capture_jobs(id TEXT PRIMARY KEY,fingerprint TEXT UNIQUE NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,error TEXT,record_ids TEXT,next_at INTEGER NOT NULL DEFAULT 0,owner TEXT,owner_pid INTEGER,lease_until INTEGER,revision_key TEXT,inferred INTEGER NOT NULL DEFAULT 0,observation_key TEXT);
  CREATE TABLE IF NOT EXISTS watch_state(id TEXT PRIMARY KEY,revision TEXT,resource TEXT,error TEXT,updated_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS watch_files(watch_id TEXT NOT NULL,resource TEXT NOT NULL,revision TEXT NOT NULL,PRIMARY KEY(watch_id,resource));
  CREATE TABLE IF NOT EXISTS revision_work(fingerprint TEXT PRIMARY KEY,owner TEXT,owner_pid INTEGER,records TEXT);
  CREATE TABLE IF NOT EXISTS published_revisions(fingerprint TEXT PRIMARY KEY,record_ids TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS connector_state(id TEXT PRIMARY KEY,state TEXT NOT NULL,owner TEXT,owner_pid INTEGER,lease_until INTEGER);
@@ -253,7 +254,14 @@ func (r *Runtime) config() (LoreConfig, error) {
 			return config, errors.New("invalid config watch ID")
 		}
 		ids[watch.ID] = true
-		if err = validateRuntimeRequest(CaptureRequest{Workspace: watch.Workspace, Project: watch.Project, Source: watch.Source}); err != nil {
+		validated := watch.Source
+		if validated.Kind == "directory" {
+			if validated.Content != nil {
+				return config, errors.New("invalid config watch: directory source cannot have content")
+			}
+			validated.Kind = "file"
+		}
+		if err = validateRuntimeRequest(CaptureRequest{Workspace: watch.Workspace, Project: watch.Project, Source: validated}); err != nil {
 			return config, fmt.Errorf("invalid config watch: %w", err)
 		}
 	}
@@ -752,6 +760,12 @@ func (r *Runtime) Poll(ctx context.Context) error {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
+		if watch.Source.Kind == "directory" {
+			if err = r.pollDirectory(ctx, config, watch); err != nil {
+				return err
+			}
+			continue
+		}
 		source, sourceErr := ResolveSource(ctx, watch.Source, config)
 		if sourceErr == nil {
 			var previous string
@@ -773,27 +787,133 @@ func (r *Runtime) Poll(ctx context.Context) error {
 				return err
 			}
 		} else {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			var previous sql.NullString
-			err = r.db.QueryRowContext(ctx, "SELECT resource FROM watch_state WHERE id=?", watch.ID).Scan(&previous)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			resource := watch.Source.Resource
-			if previous.Valid {
-				resource = previous.String
-			}
-			if err = NewKnowledgeStore(r.Home).SetSourceAvailabilityContext(ctx, watch.Workspace, resource, "unavailable"); err != nil {
-				return err
-			}
-			if _, err = r.db.ExecContext(ctx, "INSERT INTO watch_state(id,error,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET error=excluded.error,updated_at=excluded.updated_at", watch.ID, sourceErr.Error(), runtimeNow()); err != nil {
+			if err = r.recordWatchFailure(ctx, watch, sourceErr); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (r *Runtime) recordWatchFailure(ctx context.Context, watch WatchConfig, sourceErr error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var previous sql.NullString
+	err := r.db.QueryRowContext(ctx, "SELECT resource FROM watch_state WHERE id=?", watch.ID).Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	resource := watch.Source.Resource
+	if previous.Valid {
+		resource = previous.String
+	}
+	if err = NewKnowledgeStore(r.Home).SetSourceAvailabilityContext(ctx, watch.Workspace, resource, "unavailable"); err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, "INSERT INTO watch_state(id,error,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET error=excluded.error,updated_at=excluded.updated_at", watch.ID, sourceErr.Error(), runtimeNow())
+	return err
+}
+
+// maxDirectoryQueuePerPass bounds how many new file revisions one directory
+// watch queues per Poll; the rest are picked up on later passes.
+const maxDirectoryQueuePerPass = 100
+
+// pollDirectory treats every regular, non-hidden file directly inside the
+// watched directory as a file source, queueing each content revision once.
+func (r *Runtime) pollDirectory(ctx context.Context, config LoreConfig, watch WatchConfig) error {
+	dir, err := filepath.Abs(watch.Source.Resource)
+	var entries []os.DirEntry
+	if err == nil {
+		var info os.FileInfo
+		if info, err = os.Stat(dir); err == nil && !info.IsDir() {
+			err = errors.New("source must be a directory")
+		}
+	}
+	if err == nil {
+		entries, err = os.ReadDir(dir)
+	}
+	if err != nil {
+		return r.recordWatchFailure(ctx, watch, err)
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return r.recordWatchFailure(ctx, watch, err)
+	}
+	var failures []string
+	var prevErr sql.NullString
+	if err = r.db.QueryRowContext(ctx, "SELECT error FROM watch_state WHERE id=?", watch.ID).Scan(&prevErr); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	hadError := prevErr.Valid
+	queued := 0
+	for _, entry := range entries {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if strings.HasPrefix(entry.Name(), ".") || !entry.Type().IsRegular() {
+			continue
+		}
+		input := watch.Source
+		input.Kind = "file"
+		input.Title = "" // each file gets its own default title
+		input.Resource = filepath.Join(dir, entry.Name())
+		// The entry may have been swapped since ReadDir; only regular files are followed.
+		if info, lerr := os.Lstat(input.Resource); lerr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		source, resolveErr := ResolveSource(ctx, input, config)
+		if resolveErr == nil && filepath.Dir(source.Resource) != realDir {
+			resolveErr = errors.New("source resolves outside the watched directory")
+		}
+		if resolveErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Unreadable, oversized or rejected file: report it, keep going, retry next pass.
+			failures = append(failures, fmt.Sprintf("%s: %v", entry.Name(), resolveErr))
+			if err = NewKnowledgeStore(r.Home).SetSourceAvailabilityContext(ctx, watch.Workspace, input.Resource, "unavailable"); err != nil {
+				return err
+			}
+			continue
+		}
+		var previous string
+		err = r.db.QueryRowContext(ctx, "SELECT revision FROM watch_files WHERE watch_id=? AND resource=?", watch.ID, source.Resource).Scan(&previous)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && previous == source.Revision {
+			if hadError {
+				if err = NewKnowledgeStore(r.Home).SetSourceAvailabilityContext(ctx, watch.Workspace, source.Resource, "available"); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if queued >= maxDirectoryQueuePerPass {
+			break
+		}
+		input.Revision = source.Revision
+		if _, err = r.Enqueue(CaptureRequest{Workspace: watch.Workspace, Project: watch.Project, Source: input}); err != nil {
+			return err
+		}
+		queued++
+		if err = NewKnowledgeStore(r.Home).SetSourceAvailabilityContext(ctx, watch.Workspace, source.Resource, "available"); err != nil {
+			return err
+		}
+		if _, err = r.db.ExecContext(ctx, "INSERT INTO watch_files(watch_id,resource,revision) VALUES(?,?,?) ON CONFLICT(watch_id,resource) DO UPDATE SET revision=excluded.revision", watch.ID, source.Resource, source.Revision); err != nil {
+			return err
+		}
+	}
+	var failure any // NULL clears a previous error once every file resolves
+	if len(failures) > 0 {
+		if len(failures) > 5 {
+			failures = append(failures[:5], fmt.Sprintf("and %d more", len(failures)-5))
+		}
+		failure = strings.Join(failures, "; ")
+	}
+	_, err = r.db.ExecContext(ctx, "INSERT INTO watch_state(id,revision,resource,error,updated_at) VALUES(?,NULL,?,?,?) ON CONFLICT(id) DO UPDATE SET resource=excluded.resource,error=excluded.error,updated_at=excluded.updated_at", watch.ID, dir, failure, runtimeNow())
+	return err
 }
 func (r *Runtime) Run(ctx context.Context) error {
 	for {
