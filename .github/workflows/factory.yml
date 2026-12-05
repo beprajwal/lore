@@ -1,0 +1,309 @@
+name: Factory
+
+# One lane: an issue labeled `factory` by the repository owner becomes a pull
+# request. An agent writes the change, a second agent reviews it, and a human
+# merges.
+#
+# Trust model: issue text is untrusted (this repository is public), and so is
+# everything the agent produces.
+#   build    runs the agent and its code. It has read-only access and hands
+#            over a patch. Its runner is not trusted after the agent starts.
+#   publish  starts on a fresh runner, applies the patch as data, and holds
+#            the write token. It never builds or runs code from the patch.
+# CI on the pull request, not the checks in `build`, is the real gate.
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-issue-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+env:
+  ISSUE: ${{ github.event.issue.number }}
+  BRANCH: factory/issue-${{ github.event.issue.number }}
+  MODEL: ${{ vars.FACTORY_MODEL || 'claude-sonnet-5-5' }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  # Paths a factory change may not touch: CI, release machinery, and files
+  # that make Claude Code run commands.
+  FORBIDDEN: '^(\.github/|\.claude/|\.mcp\.json$|CHANGELOG\.md$|VERSION$|release-please-config\.json$|\.release-please-manifest\.json$|\.goreleaser)'
+
+jobs:
+  build:
+    if: >-
+      github.event.label.name == 'factory' &&
+      github.event.sender.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - name: Require a Claude credential
+        env:
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$API_KEY" ] && [ -z "$OAUTH_TOKEN" ]; then
+            echo "::error::Set the ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN repository secret."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code
+
+      - name: Fetch the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p .factory
+          gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" \
+            --json number,title,body \
+            --template '# Issue #{{.number}}: {{.title}}{{"\n\n"}}{{.body}}{{"\n"}}' \
+            > .factory/issue.md
+
+      - name: Implement
+        env:
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          BUDGET: ${{ vars.FACTORY_BUILD_BUDGET_USD || '5' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$API_KEY" ]; then export ANTHROPIC_API_KEY="$API_KEY"; fi
+          if [ -n "$OAUTH_TOKEN" ]; then export CLAUDE_CODE_OAUTH_TOKEN="$OAUTH_TOKEN"; fi
+          unset API_KEY OAUTH_TOKEN
+          claude --print "$(cat .github/factory/implement.md)" \
+            --model "$MODEL" \
+            --max-budget-usd "$BUDGET" \
+            --setting-sources user \
+            --permission-mode acceptEdits \
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(go:*),Bash(gofmt:*),Bash(make:*),Bash(git diff:*),Bash(git status:*),Bash(git log:*)" \
+            --output-format json > "$RUNNER_TEMP/implement.json"
+          jq -r '"Implement: \(.num_turns) turns, $\(.total_cost_usd)"' \
+            "$RUNNER_TEMP/implement.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect the change
+        id: collect
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/factory"
+          mv .factory "$out"
+          git add --all
+          git diff --cached --binary > "$out/change.patch"
+          if [ -f "$out/blocked.md" ]; then
+            outcome=blocked
+          elif git diff --cached --quiet; then
+            outcome=empty
+          elif git diff --cached --name-only | grep -Eq "$FORBIDDEN"; then
+            outcome=forbidden
+          else
+            outcome=changed
+          fi
+          echo "$outcome" > "$out/outcome.txt"
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+
+      - name: Verify
+        if: steps.collect.outputs.outcome == 'changed'
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/factory"
+          {
+            unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+            if [ -n "$unformatted" ]; then echo "gofmt: $unformatted"; false; fi &&
+            go vet ./... &&
+            go test -race ./... &&
+            CGO_ENABLED=0 go build -o "$RUNNER_TEMP/lore-factory-check" ./cmd/lore
+          } 2>&1 | tee "$out/verify.log"
+          if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+            echo "verify-failed" > "$out/outcome.txt"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: factory
+          path: ${{ runner.temp }}/factory
+          if-no-files-found: ignore
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: always() && needs.build.result != 'skipped' && needs.build.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        id: download
+        continue-on-error: true
+        with:
+          name: factory
+          path: ${{ runner.temp }}/factory
+
+      - name: Read the outcome
+        id: outcome
+        env:
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -uo pipefail
+          in="$RUNNER_TEMP/factory"
+          outcome=$(head -n 1 "$in/outcome.txt" 2>/dev/null | tr -cd 'a-z-')
+          outcome=${outcome:-failed}
+          # Everything below is posted publicly, so refuse a handover that
+          # contains a credential in plain text.
+          for secret in "$API_KEY" "$OAUTH_TOKEN"; do
+            if [ -n "$secret" ] && grep -rqF -- "$secret" "$in" 2>/dev/null; then
+              echo "::error::The handover contains a Claude credential. Rotate it."
+              rm -rf "$in"
+              outcome=leaked
+            fi
+          done
+          echo "value=$outcome" >> "$GITHUB_OUTPUT"
+
+      - name: Open the pull request
+        id: pr
+        if: steps.outcome.outputs.value == 'changed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/factory"
+          git switch --create "$BRANCH"
+          git apply --index --binary "$in/change.patch"
+          if git diff --cached --name-only | grep -E "$FORBIDDEN"; then
+            echo "::error::The change touches files the lane does not allow."
+            exit 1
+          fi
+
+          title=$(head -n 1 "$in/pr-title.txt" 2>/dev/null | cut -c 1-72 || true)
+          if ! printf '%s' "$title" |
+              grep -Eq '^(fix|feat|test|docs|refactor|chore)(\([a-z0-9-]+\))?: .+'; then
+            title="chore: resolve issue #$ISSUE"
+          fi
+          {
+            cat "$in/pr-body.md" 2>/dev/null || echo "The agent wrote no description."
+            printf '\n\nCloses #%s\n\nWritten by the factory lane: %s\n' "$ISSUE" "$RUN_URL"
+          } > "$RUNNER_TEMP/pr-body.md"
+
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet --message "$title"
+          git push --force \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/$BRANCH"
+
+          url=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open \
+            --json url --jq '.[0].url // empty')
+          if [ -z "$url" ]; then
+            url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+              --title "$title" --body-file "$RUNNER_TEMP/pr-body.md" --label factory)
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+
+          # Pushes made with GITHUB_TOKEN do not start workflows, so CI is
+          # dispatched explicitly, as the release workflow does.
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+
+      # The reviewer can only read files, and project settings are not loaded,
+      # so nothing in the patch can make this step run a command.
+      - name: Review
+        id: review
+        if: steps.pr.outputs.url != ''
+        continue-on-error: true
+        env:
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          BUDGET: ${{ vars.FACTORY_REVIEW_BUDGET_USD || '2' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$API_KEY" ]; then export ANTHROPIC_API_KEY="$API_KEY"; fi
+          if [ -n "$OAUTH_TOKEN" ]; then export CLAUDE_CODE_OAUTH_TOKEN="$OAUTH_TOKEN"; fi
+          unset API_KEY OAUTH_TOKEN
+          npm install --global @anthropic-ai/claude-code
+          mkdir -p .factory
+          cp "$RUNNER_TEMP/factory/issue.md" .factory/issue.md
+          cp "$RUNNER_TEMP/factory/change.patch" .factory/change.diff
+          claude --print "$(cat .github/factory/review.md)" \
+            --model "$MODEL" \
+            --max-budget-usd "$BUDGET" \
+            --setting-sources user \
+            --permission-mode default \
+            --allowedTools "Read,Glob,Grep" \
+            --output-format json > "$RUNNER_TEMP/review.json"
+          jq -r '.result' "$RUNNER_TEMP/review.json" > "$RUNNER_TEMP/review.md"
+          jq -r '"Review: \(.num_turns) turns, $\(.total_cost_usd)"' \
+            "$RUNNER_TEMP/review.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Post the review
+        if: steps.review.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          {
+            echo "### Factory review"
+            echo
+            cat "$RUNNER_TEMP/review.md"
+          } > "$RUNNER_TEMP/review-comment.md"
+          gh pr comment "$PR_URL" --body-file "$RUNNER_TEMP/review-comment.md"
+
+      - name: Report to the issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.outcome.outputs.value }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          set -uo pipefail
+          in="$RUNNER_TEMP/factory"
+          note="$RUNNER_TEMP/issue-note.md"
+          if [ -n "$PR_URL" ]; then
+            echo "Factory opened $PR_URL. [Run]($RUN_URL)" > "$note"
+          elif [ "$OUTCOME" = "blocked" ]; then
+            {
+              echo "Factory did not attempt this issue. [Run]($RUN_URL)"
+              echo
+              head -c 4000 "$in/blocked.md"
+            } > "$note"
+          elif [ "$OUTCOME" = "empty" ]; then
+            echo "Factory made no changes for this issue. [Run]($RUN_URL)" > "$note"
+          elif [ "$OUTCOME" = "forbidden" ]; then
+            echo "Factory discarded a change that touched files outside its limits. [Run]($RUN_URL)" > "$note"
+          elif [ "$OUTCOME" = "verify-failed" ]; then
+            {
+              echo "Factory wrote a change that failed its checks, so no pull request was opened. [Run]($RUN_URL)"
+              echo
+              echo '````text'
+              tail -n 40 "$in/verify.log" | head -c 4000
+              echo
+              echo '````'
+            } > "$note"
+          else
+            echo "Factory run ended as \`${OUTCOME:-failed}\` before opening a pull request. [Run]($RUN_URL)" > "$note"
+          fi
+          echo "Outcome: ${OUTCOME:-failed}" >> "$GITHUB_STEP_SUMMARY"
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$note"
