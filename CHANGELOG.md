@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/beprajwal/lore/compare/v0.4.0...v0.5.0) (2026-12-05)
+
+
+### Features
+
+* **linear:** add read-only project capture ([#8](https://github.com/beprajwal/lore/issues/8)) ([dd62a39](https://github.com/beprajwal/lore/commit/dd62a39f1705d10e155871531f772e549c2bf10e))
+
 ## [0.4.0](https://github.com/beprajwal/lore/compare/v0.3.0...v0.4.0) (2026-12-04)
 
 
