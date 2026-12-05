@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/beprajwal/lore/compare/v0.5.0...v0.5.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **granola:** ignore meeting reference stubs ([#10](https://github.com/beprajwal/lore/issues/10)) ([2076b89](https://github.com/beprajwal/lore/commit/2076b89e390e0208c9726221fd313bf90672ade9))
+
 ## [0.5.0](https://github.com/beprajwal/lore/compare/v0.4.0...v0.5.0) (2026-12-05)
 
 
