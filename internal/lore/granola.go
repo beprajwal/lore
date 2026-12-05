@@ -663,6 +663,7 @@ func granolaXMLCollection(raw []byte, requirePagination bool) ([]map[string]any,
 	next := ""
 	pagination := false
 	envelope := false
+	depth, envelopeDepth := 0, 0
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -675,6 +676,7 @@ func granolaXMLCollection(raw []byte, requirePagination bool) ([]map[string]any,
 		case xml.Directive:
 			return nil, "", errors.New("Granola XML directives unsupported")
 		case xml.StartElement:
+			depth++
 			attrs := map[string]string{}
 			for _, a := range t.Attr {
 				attrs[a.Name.Local] = a.Value
@@ -700,10 +702,16 @@ func granolaXMLCollection(raw []byte, requirePagination bool) ([]map[string]any,
 					return nil, "", errors.New("Granola incomplete results lack cursor")
 				}
 			case "meetings_data":
+				if envelope {
+					return nil, "", errors.New("Granola duplicate metadata envelope")
+				}
 				envelope = true
+				envelopeDepth = depth
 			case "meeting":
-				if !envelope {
-					return nil, "", errors.New("Granola meeting lacks metadata envelope")
+				// Only direct result entries are meetings. Reference tags in note
+				// text or duplicate_recordings have no update revision of their own.
+				if envelopeDepth == 0 || depth != envelopeDepth+1 {
+					continue
 				}
 				entry := map[string]any{}
 				for k, v := range attrs {
@@ -711,6 +719,11 @@ func granolaXMLCollection(raw []byte, requirePagination bool) ([]map[string]any,
 				}
 				meetings = append(meetings, entry)
 			}
+		case xml.EndElement:
+			if t.Name.Local == "meetings_data" && depth == envelopeDepth {
+				envelopeDepth = 0
+			}
+			depth--
 		}
 	}
 	if !envelope || (requirePagination && !pagination) {

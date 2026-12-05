@@ -160,7 +160,9 @@ func TestGranolaMCPHelper(t *testing.T) {
 			encoded, _ := json.Marshal(data)
 			if strings.HasPrefix(mode, "official") {
 				if name == "search_meetings" {
-					if _, ok := args["cursor"]; ok {
+					if mode == "official-missing-revision" {
+						encoded = []byte(`<pagination has_more="false" completion_status="exhausted"/><meetings_data><meeting id="meeting-1" title="Missing revision"/></meetings_data>`)
+					} else if _, ok := args["cursor"]; ok {
 						encoded = []byte(`<pagination has_more="false" total_count="2" completion_status="exhausted"/><meetings_data><meeting id="meeting-2" title="Other" updated_at="2026-12-02"/></meetings_data>`)
 					} else {
 						encoded = []byte(`<pagination has_more="true" next_cursor="page2" completion_status="more_available"/><meetings_data><meeting id="meeting-1" title="Schema &amp; app" updated_at="2026-12-01"/></meetings_data>`)
@@ -236,6 +238,35 @@ func TestGranolaOfficialTranscriptPaginationAndControlBlocks(t *testing.T) {
 		out, err = ReadGranola(context.Background(), SourceInput{Resource: "https://notes.granola.ai/?lore_meeting=meeting-1"}, opts)
 		if err == nil || out.Content != "" {
 			t.Fatal("incomplete/mixed transcript published", mode, out, err)
+		}
+	}
+}
+
+func TestGranolaXMLIgnoresMeetingReferencesOutsideResults(t *testing.T) {
+	for _, fixture := range []string{
+		`<duplicate_recordings><meeting id="not_real" other_ids="not_alias"/></duplicate_recordings><meetings_data><meeting id="not_real" title="Example" updated_at="2026-07-09T10:00:00Z"/></meetings_data>`,
+		`<meetings_data><meeting id="not_real" title="Example" updated_at="2026-07-09T10:00:00Z"/></meetings_data><duplicate_recordings><meeting id="not_real" other_ids="not_alias"/></duplicate_recordings>`,
+		`<meetings_data><meeting id="not_real" title="Example" updated_at="2026-07-09T10:00:00Z"><references><meeting id="not_reference"/></references></meeting></meetings_data>`,
+	} {
+		raw := []byte(`<pagination has_more="false" completion_status="exhausted"/>` + fixture)
+		items, next, err := granolaCollection(raw)
+		if err != nil || next != "" || len(items) != 1 || items[0]["id"] != "not_real" || items[0]["updated_at"] != "2026-07-09T10:00:00Z" {
+			t.Fatalf("reference became a result: %+v %q %v", items, next, err)
+		}
+	}
+}
+
+func TestGranolaXMLStillRequiresRealMeetingRevision(t *testing.T) {
+	items, err := DiscoverGranola(context.Background(), GranolaDiscoveryConfig{Query: "architecture"}, granolaTestOptions("official-missing-revision"))
+	if err == nil || !strings.Contains(err.Error(), "update revision") || len(items) != 0 {
+		t.Fatalf("incomplete real result accepted: %+v %v", items, err)
+	}
+	for _, raw := range []string{
+		`<meetings_data/><meetings_data/>`,
+		`<meetings_data><meetings_data/></meetings_data>`,
+	} {
+		if _, _, err := granolaXMLCollection([]byte(raw), false); err == nil {
+			t.Fatal("duplicate metadata envelope accepted")
 		}
 	}
 }
