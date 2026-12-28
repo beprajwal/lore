@@ -332,3 +332,26 @@ func TestKnowledgePublishCancellationDoesNotJournal(t *testing.T) {
 		t.Fatalf("cancelled publication wrote records: %+v %v", records, err)
 	}
 }
+
+// A multiline quote that starts with spaces is written as valid frontmatter, but
+// re-encoding it at yaml.v3's default indent alters it or yields unparseable YAML.
+// One such record must not make the whole workspace unreadable.
+func TestKnowledgeLoadsIndentedMultilineQuote(t *testing.T) {
+	for name, quote := range map[string]string{
+		"unparseable": "  - Keep route files thin.\n  - Gate every page.\n- **Routes outside** use `requireFeatureFlag`.",
+		"altered":     "    - Keep route files thin.\n    - Gate every page.\n  - **Routes outside** use `requireFeatureFlag`.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewKnowledgeStore(t.TempDir())
+			draft := RecordDraft{Kind: "constraint", Title: "Preview routes", Body: "Keep route files thin", Evidence: []Evidence{{Quote: quote}}}
+			want := corePublish(t, s, coreRequest(draft), coreSource("1", "Rules:\n"+quote+"\n"))[0]
+			all, err := s.List("krane")
+			if err != nil {
+				t.Fatalf("workspace unreadable: %v", err)
+			}
+			if len(all) != 1 || all[0].ID != want.ID || all[0].Evidence[0].Quote != quote {
+				t.Fatalf("record changed on load: %+v", all)
+			}
+		})
+	}
+}
