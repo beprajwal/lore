@@ -29,19 +29,26 @@ func Frontmatter(text string) (map[string]any, error) {
 	metadata, _, err := splitFrontmatter(text)
 	return metadata, err
 }
-func splitFrontmatter(text string) (map[string]any, string, error) {
+func cutFrontmatter(text string) (string, string, error) {
 	match := regexp.MustCompile(`(?s)^---\r?\n(.*?)\r?\n---(?:\r?\n|$)`).FindStringSubmatchIndex(text)
 	if match == nil {
-		return nil, "", fmt.Errorf("missing or malformed OKF frontmatter")
+		return "", "", fmt.Errorf("missing or malformed OKF frontmatter")
+	}
+	return text[match[2]:match[3]], text[match[1]:], nil
+}
+func splitFrontmatter(text string) (map[string]any, string, error) {
+	frontmatter, body, err := cutFrontmatter(text)
+	if err != nil {
+		return nil, "", err
 	}
 	var metadata map[string]any
-	if err := yaml.Unmarshal([]byte(text[match[2]:match[3]]), &metadata); err != nil {
+	if err := yaml.Unmarshal([]byte(frontmatter), &metadata); err != nil {
 		return nil, "", err
 	}
 	if metadata == nil {
 		return nil, "", fmt.Errorf("invalid OKF frontmatter")
 	}
-	return metadata, text[match[1]:], nil
+	return metadata, body, nil
 }
 func coreJSONMap(value any) (map[string]any, error) {
 	encoded, err := json.Marshal(value)

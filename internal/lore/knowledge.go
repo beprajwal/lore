@@ -321,22 +321,21 @@ func (s *KnowledgeStore) load(workspace string) ([]KnowledgeRecord, error) {
 			if err != nil {
 				return nil, err
 			}
-			metadata, body, err := splitFrontmatter(string(text))
+			frontmatter, body, err := cutFrontmatter(string(text))
 			if err != nil {
 				return nil, err
 			}
-			raw, ok := metadata["x-lore-record"]
-			if !ok {
+			// Decode the original text: re-encoding parsed metadata can produce invalid YAML.
+			var document struct {
+				Record *KnowledgeRecord `yaml:"x-lore-record"`
+			}
+			if err = yaml.Unmarshal([]byte(frontmatter), &document); err != nil {
+				return nil, fmt.Errorf("%s: %w", filepath.Join(directory, entry.Name()), err)
+			}
+			if document.Record == nil {
 				continue
 			}
-			encoded, err := yaml.Marshal(raw)
-			if err != nil {
-				return nil, err
-			}
-			var record KnowledgeRecord
-			if err = yaml.Unmarshal(encoded, &record); err != nil {
-				return nil, err
-			}
+			record := *document.Record
 			start := strings.Index(body, "\n## Summary\n\n")
 			end := strings.LastIndex(body, "\n\n## Evidence\n")
 			if start >= 0 && end > start {
